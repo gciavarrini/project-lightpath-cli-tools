@@ -1,14 +1,12 @@
-# The tssc-cli-tools image, pinned by digest for reproducible TaskRuns. The
-# digest of each build is printed in the publish job's summary; bump it when
-# a new tssc build should be picked up. The tag is only a fallback used when
-# digest is empty.
+# The tssc tools image: the Go binary plus buildah and syft (the Containerfile
+# `tools` target, published with the `tools-` tag prefix).
 #
-# NOTE: this digest points at main @ b3096b5, which does NOT yet contain
-# `tssc pr create` (nor git in the runtime image). After the FLPATH-5097
-# change merges and CI publishes a new build, replace this digest with that
-# build's -- from the publish job summary -- before using this task in a
-# pipeline.
+# The default is the moving `tools-latest` tag, for trying the chart out.
+# Pin by digest for anything real: each release's digests are printed in
+# the publish job's summary, and the digest wins over the tag when both
+# are set. Logic-only tasks (like tssc bump maven) can use the smaller
+# default image instead: same repository, tag without the tools- prefix.
 image:
   repository: quay.io/project-lightpath/tssc-cli-tools
-  tag: latest
-  digest: sha256:fd4422753c848fbd832de7068c35666059eabc77548bd481100067f7dbcb7169
+  tag: "tools-latest"
+  digest: ""
