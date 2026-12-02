@@ -1,12 +1,20 @@
-# The tssc tools image: the Go binary plus buildah and syft (the Containerfile
-# `tools` target, published with the `tools-` tag prefix).
+# The images the task's steps run.
 #
-# The default is the moving `tools-latest` tag, for trying the chart out.
-# Pin by digest for anything real: each release's digests are printed in
+# tssc image: carries the SBOM merge logic (the slim variant, no buildah or
+# syft inside). The default is the moving `latest` tag, for trying the chart
+# out. Pin by digest for anything real: each release's digest is printed in
 # the publish job's summary, and the digest wins over the tag when both
-# are set. Logic-only tasks (like tssc bump maven) can use the smaller
-# default image instead: same repository, tag without the tools- prefix.
+# are set.
 image:
   repository: quay.io/project-lightpath/tssc-cli-tools
-  tag: "tools-latest"
+  tag: "latest"
   digest: ""
+# The buildah step image. Digest-pinned; bumping the digest upgrades buildah
+# without touching anything else.
+buildahImage: "registry.access.redhat.com/ubi9/buildah@sha256:4b82b66a71857c5167abd344cd63bebe3b8026b04b1f35fde4789868dae0af8d"
+# The syft step image. The default is the Red Hat GA package from
+# registry.access.redhat.com, which is anonymous: no registry credentials are
+# needed to run the task. Digest-pinned; bumping the digest upgrades syft
+# without touching anything else. Point it at another syft image (for
+# example docker.io/anchore/syft) to swap the scanner.
+syftImage: "registry.access.redhat.com/hi/syft@sha256:5b3d877d86564897888a31dc368abc3ff511406f8d75ada11f2e02bc1fd011be"

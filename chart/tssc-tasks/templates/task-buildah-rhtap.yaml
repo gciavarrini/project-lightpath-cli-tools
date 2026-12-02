@@ -14,10 +14,15 @@ spec:
     the registry, then generates and merges CycloneDX 1.6 SBOMs for the
     source and the image.
 
-    The task is a thin wrapper: all logic (buildah invocation, syft scans,
-    SBOM merge) lives in the tssc binary from
-    github.com/project-lightpath/cli-tools, and each step below only maps
-    params to flags. Params and results match the buildah-rhtap task from
+    Tool invocation stays in the task: the build step runs buildah and the
+    SBOM step runs syft, each from its own image (both configurable in the
+    chart values, so either tool can be swapped or upgraded without a
+    rebuild). The logic that needs tests -- the SBOM merge with purl
+    deduplication, and restoring the image labels newer syft releases no
+    longer write -- lives in the tssc binary from
+    github.com/project-lightpath/cli-tools, called by the last step.
+
+    Params and results match the buildah-rhtap task from
     tssc-validated-pattern, so pipelines port over unchanged. The cosign
     upload-sbom step of the original is not part of this task; registry-side
     SBOM attachment belongs to the signing stories.
@@ -25,8 +30,8 @@ spec:
   - description: Reference of the image buildah will produce.
     name: IMAGE
     type: string
-  - default: ./Dockerfile
-    description: Path to the Dockerfile to build.
+  - default: ./Containerfile
+    description: Path to the Containerfile to build.
     name: DOCKERFILE
     type: string
   - default: .
@@ -58,22 +63,22 @@ spec:
       Newline-separated "key=value" labels stamped onto the image with
       --label. Blank lines are ignored.
 
-      A STRING rather than an array on purpose: BUILD_ARGS is already spread
-      over the step's positional arguments, and a second array parameter
-      would merge into the same list with no way to tell the two apart.
+      A STRING rather than an array on purpose: the build step already
+      consumes BUILD_ARGS through "$@", and a second array parameter would
+      merge into the same positional list with no way to tell the two apart.
 
       Set the two standard OCI source annotations here:
 
         org.opencontainers.image.source=<git url>
         org.opencontainers.image.revision=<commit sha>
 
-      syft reads image labels into the CycloneDX SBOM as
-      `syft:image:labels:<key>` properties under metadata.properties, which is
-      where RHTPA Exploit Intelligence looks for the source repository and
-      commit it needs to do call-chain analysis. Without them the SBOM
-      describes an image whose source EI cannot locate, and the analysis
-      cannot run. They also make the published image self-describing, which is
-      worth having regardless.
+      They reach the SBOM as syft:image:labels:<key> properties under
+      metadata.properties (restored by the merge step for newer syft
+      releases), which is where RHTPA Exploit Intelligence looks for the
+      source repository and commit it needs to do call-chain analysis.
+      Without them the SBOM describes an image whose source EI cannot
+      locate, and the analysis cannot run. They also make the published
+      image self-describing, which is worth having regardless.
     type: string
     default: ""
   results:
@@ -85,25 +90,95 @@ spec:
     name: BASE_IMAGES_DIGESTS
   - description: Link to the SBOM layer pushed to the registry as part of an OCI artifact.
     name: SBOM_BLOB_URL
+  stepTemplate:
+    env:
+    - name: STORAGE_DRIVER
+      value: $(params.STORAGE_DRIVER)
+    - name: CONTEXT
+      value: $(params.CONTEXT)
+    - name: DOCKERFILE
+      value: $(params.DOCKERFILE)
+    - name: IMAGE
+      value: $(params.IMAGE)
+    - name: TLSVERIFY
+      value: $(params.TLSVERIFY)
+    - name: BUILD_ARGS_FILE
+      value: $(params.BUILD_ARGS_FILE)
+    - name: SBOMS_DIR
+      value: $(workspaces.source.path)/$(params.SBOMS_DIR)
+    - name: LABELS
+      value: $(params.LABELS)
   steps:
   - name: build
-    image: {{ include "tssc-tasks.image" . }}
+    image: {{ .Values.buildahImage }}
     args:
-      - image
-      - build
-      - --image=$(params.IMAGE)
-      - --dockerfile=$(params.DOCKERFILE)
-      - --context=$(params.CONTEXT)
-      - --tls-verify=$(params.TLSVERIFY)
-      - --build-args-file=$(params.BUILD_ARGS_FILE)
-      - --labels=$(params.LABELS)
-      - --storage-driver=$(params.STORAGE_DRIVER)
-      - --source-dir=$(workspaces.source.path)/source
-      - --task-run-name=$(context.taskRun.name)
-      - --oci-dir=/tmp/files/image
-      - --digest-file=/tmp/files/image-digest
-      - "--"
       - $(params.BUILD_ARGS[*])
+    script: |
+      ca_bundle=/tekton-custom-certs/ca-bundle.crt
+      if [ -f "$ca_bundle" ]; then
+        echo "INFO: Using mounted CA bundle: $ca_bundle"
+        cp -vf $ca_bundle /etc/pki/ca-trust/source/anchors
+        update-ca-trust
+      fi
+
+      # Check if the Containerfile exists
+      SOURCE_CODE_DIR=source
+      if [ -e "$SOURCE_CODE_DIR/$CONTEXT/$DOCKERFILE" ]; then
+        dockerfile_path="$SOURCE_CODE_DIR/$CONTEXT/$DOCKERFILE"
+      elif [ -e "$SOURCE_CODE_DIR/$DOCKERFILE" ]; then
+        dockerfile_path="$SOURCE_CODE_DIR/$DOCKERFILE"
+      else
+        echo "Cannot find Containerfile $DOCKERFILE"
+        exit 1
+      fi
+
+      BUILDAH_ARGS=()
+      if [ -n "${BUILD_ARGS_FILE}" ]; then
+        BUILDAH_ARGS+=("--build-arg-file=${SOURCE_CODE_DIR}/${BUILD_ARGS_FILE}")
+      fi
+
+      # Newline-separated key=value pairs -> --label. Read with `read -r` so a
+      # value containing spaces survives; skip blanks so an empty LABELS (the
+      # default) adds nothing.
+      while IFS= read -r label; do
+        [ -n "$label" ] || continue
+        BUILDAH_ARGS+=("--label=$label")
+      done <<EOF
+      ${LABELS}
+      EOF
+
+      for build_arg in "$@"; do
+        BUILDAH_ARGS+=("--build-arg=$build_arg")
+      done
+
+      # Build the image
+      buildah build \
+        "${BUILDAH_ARGS[@]}" \
+        --tls-verify=$TLSVERIFY \
+        --ulimit nofile=4096:4096 \
+        -f "$dockerfile_path" -t $IMAGE $SOURCE_CODE_DIR/$CONTEXT
+
+      # Push the image
+      buildah push \
+        --tls-verify=$TLSVERIFY \
+        --retry=5 \
+        --digestfile /tmp/files/image-digest $IMAGE \
+        docker://$IMAGE
+
+      # Push the image to a unique tag to avoid race conditions
+      buildah push \
+        --tls-verify="$TLSVERIFY" \
+        --retry=5 \
+        --digestfile /tmp/files/image-digest "$IMAGE" \
+        "docker://${IMAGE%:*}:$(context.taskRun.name)"
+
+      # Set task results
+      buildah images --format '{{ .Name }}:{{ .Tag }}@{{ .Digest }}' | grep -v $IMAGE > $(results.BASE_IMAGES_DIGESTS.path)
+      cat /tmp/files/image-digest | tee $(results.IMAGE_DIGEST.path)
+      echo -n "$IMAGE" | tee $(results.IMAGE_URL.path)
+
+      # Save the image so it can be used in the generate-sbom step
+      buildah push "$IMAGE" oci:/tmp/files/image
     securityContext:
       capabilities:
         add:
@@ -117,18 +192,19 @@ spec:
     workingDir: $(workspaces.source.path)
 
   - name: generate-sboms
-    image: {{ include "tssc-tasks.image" . }}
-    # The tssc binary runs syft from the scanned source directory, so a
-    # repository's own .syft.yaml stays in effect
-    # (see https://github.com/anchore/syft/issues/2465).
-    args:
-      - sbom
-      - generate
-      - --dir=$(workspaces.source.path)/source
-      - --dir-output=/tmp/files/sbom-source.json
-      - --oci-dir=/tmp/files/image
-      - --oci-output=/tmp/files/sbom-image.json
+    image: {{ .Values.syftImage }}
+    # Respect Syft configuration if the user has it in the root of their repository
+    # (need to set the workdir, see https://github.com/anchore/syft/issues/2465)
+    workingDir: $(workspaces.source.path)/source
+    script: |
+      # CycloneDX 1.6, not 1.5: RHTPA Exploit Intelligence accepts CycloneDX 1.6
+      # or SPDX 2.3 only, and silently has nothing to work with otherwise. 1.6 is
+      # a superset here -- RHTPA ingests it the same way.
+      syft dir:$(workspaces.source.path)/source --output cyclonedx-json@1.6=/tmp/files/sbom-source.json
+      syft oci-dir:/tmp/files/image --output cyclonedx-json@1.6=/tmp/files/sbom-image.json
     volumeMounts:
+    - mountPath: /var/lib/containers
+      name: varlibcontainers
     - mountPath: /tmp/files
       name: tmpfiles
 
@@ -142,6 +218,7 @@ spec:
       - --image=$(params.IMAGE)
       - --output=/tmp/files/sbom-cyclonedx.json
       - --sboms-dir=$(workspaces.source.path)/$(params.SBOMS_DIR)
+      - --oci-dir=/tmp/files/image
     volumeMounts:
     - mountPath: /tmp/files
       name: tmpfiles
