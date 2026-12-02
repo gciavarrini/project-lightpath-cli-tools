@@ -1,108 +1,80 @@
 package sbom
 
 import (
-	"errors"
+	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// recorded is a fake runner: it notes every invocation and can fail on
-// demand, so RunScans is covered without syft on PATH.
-type recorded struct {
-	calls  [][]string
-	dirs   []string
-	envs   [][]string
-	failOn string
-}
-
-func (r *recorded) install(t *testing.T) {
-	t.Helper()
-	orig := run
-	run = func(dir string, env []string, stdout, stderr io.Writer, name string, args ...string) error {
-		call := append([]string{name}, args...)
-		r.calls = append(r.calls, call)
-		r.dirs = append(r.dirs, dir)
-		r.envs = append(r.envs, env)
-		if r.failOn != "" && strings.Contains(strings.Join(call, " "), r.failOn) {
-			return errors.New("syft exploded")
-		}
-		return nil
-	}
-	t.Cleanup(func() { run = orig })
-}
-
-func TestRunScansSequence(t *testing.T) {
-	var r recorded
-	r.install(t)
-
-	scans := []Scan{
-		{Scheme: "dir", Path: "/src", Output: "/out/source.json"},
-		{Scheme: "oci-dir", Path: "/layout", Output: "/out/image.json"},
-	}
-	if err := RunScans(scans, "/src", io.Discard, io.Discard); err != nil {
-		t.Fatalf("RunScans: %v", err)
-	}
-	if len(r.calls) != 2 {
-		t.Fatalf("got %d syft invocations, want 2", len(r.calls))
-	}
-	want := []string{
-		"syft dir:/src --output cyclonedx-json@1.6=/out/source.json",
-		"syft oci-dir:/layout --output cyclonedx-json@1.6=/out/image.json",
-	}
-	for i, w := range want {
-		if got := strings.Join(r.calls[i], " "); got != w {
-			t.Errorf("call %d = %q, want %q", i, got, w)
-		}
-	}
-	for _, dir := range r.dirs {
-		if dir != "/src" {
-			t.Errorf("working dir = %q, want /src", dir)
-		}
-	}
-	for _, env := range r.envs {
-		if !hasEnv(env, "SYFT_CHECK_FOR_APP_UPDATE=false") {
-			t.Errorf("env lacks SYFT_CHECK_FOR_APP_UPDATE=false: %v", env)
-		}
-	}
-}
-
-func hasEnv(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
-}
-
 func TestRunScansValidatesFirst(t *testing.T) {
-	var r recorded
-	r.install(t)
-
 	err := RunScans([]Scan{{Scheme: "registry", Path: "/x", Output: "/y"}}, "/src", io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "unsupported scan scheme") {
 		t.Fatalf("err = %v, want unsupported scan scheme", err)
 	}
-	if len(r.calls) != 0 {
-		t.Errorf("ran %d invocations before validating, want 0", len(r.calls))
+}
+
+// TestRunScansScanDir runs the real library over a small Go module, the
+// way the pipeline scans a source checkout. No fake runner needed: there is
+// no subprocess to intercept anymore.
+func TestRunScansScanDir(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.26\n")
+	write(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() {}\n")
+	out := filepath.Join(t.TempDir(), "sbom.json")
+
+	err := RunScans([]Scan{{Scheme: "dir", Path: dir, Output: out}}, dir, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("RunScans: %v", err)
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading output: %v", err)
+	}
+	var doc struct {
+		BOMFormat   string `json:"bomFormat"`
+		SpecVersion string `json:"specVersion"`
+		Components  []struct {
+			Name string `json:"name"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if doc.BOMFormat != "CycloneDX" {
+		t.Errorf("bomFormat = %q, want CycloneDX", doc.BOMFormat)
+	}
+	if doc.SpecVersion != "1.6" {
+		t.Errorf("specVersion = %q, want 1.6", doc.SpecVersion)
+	}
+	if len(doc.Components) == 0 {
+		t.Error("no components in the scanned SBOM")
 	}
 }
 
+// TestRunScansStopsAtFirstFailure: a first scan over a missing path must
+// fail the run before the second output is written.
 func TestRunScansStopsAtFirstFailure(t *testing.T) {
-	var r recorded
-	r.failOn = "/src"
-	r.install(t)
-
+	outDir := t.TempDir()
 	scans := []Scan{
-		{Scheme: "dir", Path: "/src", Output: "/out/source.json"},
-		{Scheme: "oci-dir", Path: "/layout", Output: "/out/image.json"},
+		{Scheme: "dir", Path: filepath.Join(outDir, "does-not-exist"), Output: filepath.Join(outDir, "first.json")},
+		{Scheme: "dir", Path: outDir, Output: filepath.Join(outDir, "second.json")},
 	}
-	err := RunScans(scans, "/src", io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "syft dir:/src") {
-		t.Fatalf("err = %v, want failure naming the first scan", err)
+	err := RunScans(scans, outDir, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("expected an error for the missing scan path")
 	}
-	if len(r.calls) != 1 {
-		t.Errorf("ran %d invocations after a failure, want 1", len(r.calls))
+	if _, statErr := os.Stat(filepath.Join(outDir, "second.json")); !os.IsNotExist(statErr) {
+		t.Error("second output written despite first scan failing")
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
 	}
 }

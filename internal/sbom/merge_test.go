@@ -225,12 +225,7 @@ func TestBlobURL(t *testing.T) {
 	}
 }
 
-func TestScanArgsPinCycloneDX16(t *testing.T) {
-	got := Scan{Scheme: "dir", Path: "/src", Output: "sbom-source.json"}.Args()
-	want := []string{"dir:/src", "--output", "cyclonedx-json@1.6=sbom-source.json"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Errorf("Scan.Args() = %v, want %v", got, want)
-	}
+func TestOutputFormatPinsCycloneDX16(t *testing.T) {
 	if OutputFormat != "cyclonedx-json@1.6" {
 		t.Errorf("OutputFormat changed to %q; RHTPA accepts CycloneDX 1.6 or SPDX 2.3 only", OutputFormat)
 	}
@@ -239,6 +234,9 @@ func TestScanArgsPinCycloneDX16(t *testing.T) {
 	if !strings.HasSuffix(OutputFormat, "@1.6") {
 		t.Errorf("OutputFormat = %q, which merge.go would refuse to merge", OutputFormat)
 	}
+	// TestRunScansScanDir pins the encoder side: it fails unless the
+	// written document carries specVersion 1.6.
+	_ = t
 }
 
 func TestScanValidate(t *testing.T) {
