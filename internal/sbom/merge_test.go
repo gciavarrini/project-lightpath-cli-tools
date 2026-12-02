@@ -225,39 +225,7 @@ func TestBlobURL(t *testing.T) {
 	}
 }
 
-func TestScanArgsPinCycloneDX16(t *testing.T) {
-	got := Scan{Scheme: "dir", Path: "/src", Output: "sbom-source.json"}.Args()
-	want := []string{"dir:/src", "--output", "cyclonedx-json@1.6=sbom-source.json"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Errorf("Scan.Args() = %v, want %v", got, want)
-	}
-	if OutputFormat != "cyclonedx-json@1.6" {
-		t.Errorf("OutputFormat changed to %q; RHTPA accepts CycloneDX 1.6 or SPDX 2.3 only", OutputFormat)
-	}
-	// merge.go's decodeDocument rejects anything but CycloneDX 1.6; if the
-	// scan format ever moves, that check must move with it.
-	if !strings.HasSuffix(OutputFormat, "@1.6") {
-		t.Errorf("OutputFormat = %q, which merge.go would refuse to merge", OutputFormat)
-	}
-}
-
-func TestScanValidate(t *testing.T) {
-	cases := []Scan{
-		{Scheme: "registry", Path: "/src", Output: "out.json"}, // not one of the two schemes
-		{Scheme: "dir", Path: "", Output: "out.json"},          // no path
-		{Scheme: "oci-dir", Path: "/img", Output: ""},          // no output
-	}
-	for _, s := range cases {
-		if err := s.validate(); err == nil {
-			t.Errorf("expected %v to be rejected", s)
-		}
-	}
-	for _, s := range []Scan{
-		{Scheme: "dir", Path: "/src", Output: "out.json"},
-		{Scheme: "oci-dir", Path: "/img", Output: "out.json"},
-	} {
-		if err := s.validate(); err != nil {
-			t.Errorf("expected %v to be accepted: %v", s, err)
-		}
-	}
-}
+// The scans are produced by the task's syft steps now, so the CycloneDX 1.6
+// pin lives in the task's syft command lines. decodeDocument here still
+// refuses anything but CycloneDX 1.6, and the merge tests above cover that
+// rejection on both documents.

@@ -1,10 +1,11 @@
-// Package sbom generates and merges the CycloneDX SBOMs the detection
-// pipeline consumes.
+// Package sbom merges the CycloneDX SBOMs the detection pipeline consumes.
 //
-// Both halves are ports of steps from the demo's buildah-rhtap task
-// (tssc-validated-pattern), which carried them as shell and Python scripts
-// inside the task YAML. As Go code they are unit-testable and the task
-// shrinks to a flag-mapping wrapper.
+// The merge (and the image-label restoration) are ports of the Python step
+// from the demo's buildah-rhtap task (tssc-validated-pattern), which carried
+// them as a script inside the task YAML. As Go code they are unit-testable
+// and the task step shrinks to a flag-mapping wrapper. The syft scans
+// themselves stay in the task: they are tool invocations, and the task runs
+// them from the syft step image.
 package sbom
 
 import (
@@ -122,9 +123,9 @@ func BlobURL(image string, sbom []byte) string {
 	return imageref.StripTag(image) + "@sha256:" + hex.EncodeToString(sum[:])
 }
 
-// decodeDocument parses a document and checks it carries the one format
-// this tool writes everywhere (OutputFormat). A document in any other
-// format would merge into output that looks valid to a consumer while
+// decodeDocument parses a document and checks it carries CycloneDX 1.6,
+// the only format the pipeline's SBOM writers produce. A document in any
+// other format would merge into output that looks valid to a consumer while
 // carrying content it cannot interpret, so it is rejected up front.
 func decodeDocument(doc []byte, what string) (map[string]json.RawMessage, error) {
 	var head struct {

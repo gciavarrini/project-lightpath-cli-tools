@@ -36,7 +36,6 @@ func NewRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newBumpCmd(),
-		newImageCmd(),
 		newSbomCmd(),
 	)
 	return root

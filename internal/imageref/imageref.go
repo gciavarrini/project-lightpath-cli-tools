@@ -1,5 +1,5 @@
-// Package imageref holds the image-reference syntax the sbom and imagebuild
-// tools share: stripping a trailing tag without eating a registry port.
+// Package imageref holds the image-reference syntax the sbom tools use:
+// stripping a trailing tag without eating a registry port.
 package imageref
 
 import "regexp"

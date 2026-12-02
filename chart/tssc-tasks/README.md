@@ -1,15 +1,20 @@
 # tssc-tasks
 
-Thin Tekton task wrappers around the `tssc` CLI from
-[cli-tools](https://github.com/project-lightpath/cli-tools). The tasks carry
-no logic and no `script:` blocks — each step maps params to `tssc` flags, so
-the behavior is the tested Go code in this repository, not shell in YAML.
+Tekton task wrappers from [cli-tools](https://github.com/project-lightpath/cli-tools).
+
+The split is deliberate: tool invocation stays in the task (the build step
+runs buildah, the SBOM step runs syft, each from its own image), while the
+logic that needs tests lives in the `tssc` binary. Swapping or upgrading a
+tool is a values change, not a rebuild.
 
 Tasks included:
 
 - `buildah-rhtap` — build an image with buildah, push it, generate and merge
   CycloneDX 1.6 SBOMs (source and image). Params and results match the task
   of the same name from tssc-validated-pattern, minus the cosign upload step.
+  The build and scan steps carry the same scripts the demo's task carries;
+  the merge step calls `tssc sbom merge`, which replaces the demo's inline
+  Python with tested Go.
 
 ## Running the task
 
@@ -33,8 +38,9 @@ Consume it pinned by version, for example with Helm:
     helm upgrade --install tssc-tasks \
       oci://quay.io/project-lightpath/tssc-tasks --version 0.1.0
 
-Or as a chart dependency from the consuming pattern's `Chart.yaml`. The task
-image defaults to `quay.io/project-lightpath/tssc-cli-tools:tools-latest`
-(the buildah + syft variant); set `image.digest` to pin it to the exact
-digest printed in the release job's summary (the digest wins over the tag
-when both are set).
+Or as a chart dependency from the consuming pattern's `Chart.yaml`. The
+merge step's image defaults to `quay.io/project-lightpath/tssc-cli-tools:latest`
+(the slim variant; set `image.digest` to pin it to the exact digest printed
+in the release job's summary, the digest wins over the tag when both are
+set). The buildah and syft step images are digest-pinned in `values.yaml`;
+override `buildahImage` or `syftImage` to swap or upgrade either tool.
