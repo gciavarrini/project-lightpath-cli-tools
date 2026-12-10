@@ -93,7 +93,11 @@ spec:
     name: IMAGE_URL
   - description: Digests of the base images used for build
     name: BASE_IMAGES_DIGESTS
-  - description: Link to the SBOM layer pushed to the registry as part of an OCI artifact.
+  - description: >-
+      Address the merged SBOM will have in the registry once it is attached
+      as an OCI artifact. Nothing in this task pushes it; registry-side
+      attachment belongs to the signing stories. The demo's task declares
+      the same result, so pipelines port over unchanged.
     name: SBOM_BLOB_URL
   stepTemplate:
     env:
