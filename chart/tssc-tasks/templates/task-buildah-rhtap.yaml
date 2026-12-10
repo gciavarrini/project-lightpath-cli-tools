@@ -139,13 +139,12 @@ spec:
 
       # Newline-separated key=value pairs -> --label. Read with `read -r` so a
       # value containing spaces survives; skip blanks so an empty LABELS (the
-      # default) adds nothing.
+      # default) adds nothing. The here-string is quoted, so nothing in the
+      # label text (a $(...), backticks, a trailing backslash) is expanded
       while IFS= read -r label; do
         [ -n "$label" ] || continue
         BUILDAH_ARGS+=("--label=$label")
-      done <<EOF
-      ${LABELS}
-      EOF
+      done <<< "$LABELS"
 
       for build_arg in "$@"; do
         BUILDAH_ARGS+=("--build-arg=$build_arg")
