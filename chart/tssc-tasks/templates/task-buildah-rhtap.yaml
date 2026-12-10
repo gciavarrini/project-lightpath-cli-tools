@@ -1,3 +1,8 @@
+{{- /* buildah's --format string for the base-images listing. Held in a
+     variable because the build step's script runs through Helm, which
+     would otherwise treat the {{ .Name }}-style braces as its own
+     template syntax and render an empty format ('':@'') into the task. */ -}}
+{{- $imagesFormat := "{{ .Name }}:{{ .Tag }}@{{ .Digest }}" -}}
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -164,15 +169,23 @@ spec:
         --digestfile /tmp/files/image-digest $IMAGE \
         docker://$IMAGE
 
-      # Push the image to a unique tag to avoid race conditions
+      # Push the image to a unique tag to avoid race conditions. The tag is
+      # stripped with the same rule tssc's imageref.StripTag uses -- only a
+      # trailing ":tag" after the last path element -- because ${IMAGE%:*}
+      # would eat a registry port when IMAGE carries no tag
+      # (localhost:5000/ns/app -> localhost).
+      image_base="$(printf '%s' "$IMAGE" | sed -E 's/:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$//')"
       buildah push \
         --tls-verify="$TLSVERIFY" \
         --retry=5 \
         --digestfile /tmp/files/image-digest "$IMAGE" \
-        "docker://${IMAGE%:*}:$(context.taskRun.name)"
+        "docker://${image_base}:$(context.taskRun.name)"
 
-      # Set task results
-      buildah images --format '{{ .Name }}:{{ .Tag }}@{{ .Digest }}' | grep -v $IMAGE > $(results.BASE_IMAGES_DIGESTS.path)
+      # Set task results. -F -- because $IMAGE is data here, not a pattern:
+      # the dots in a registry host match any character otherwise, and a
+      # reference with a regex metacharacter would make grep exit 2. The
+      # || true covers an image with no base rows at all (FROM scratch).
+      buildah images --format '{{$imagesFormat}}' | grep -v -F -- "$IMAGE" > $(results.BASE_IMAGES_DIGESTS.path) || true
       cat /tmp/files/image-digest | tee $(results.IMAGE_DIGEST.path)
       echo -n "$IMAGE" | tee $(results.IMAGE_URL.path)
 
