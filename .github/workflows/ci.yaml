@@ -206,7 +206,7 @@ jobs:
         run: |
           set -euo pipefail
           chart_version="${RELEASE_TAG#v}"
-          declared="$(sed -n 's/^version:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml)"
+          declared="$(sed -n 's/^version:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
           declared_app="$(sed -n 's/^appVersion:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
           if [[ "${declared}" != "${chart_version}" || "${declared_app}" != "${chart_version}" ]]; then
             echo "Chart.yaml says version=${declared} appVersion=${declared_app}," >&2
