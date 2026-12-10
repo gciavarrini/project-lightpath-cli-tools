@@ -1,10 +1,10 @@
 # The images the task's steps run.
 #
-# tssc image: carries the SBOM merge logic (the slim variant, no buildah or
-# syft inside). The default is the moving `latest` tag, for trying the chart
-# out. Pin by digest for anything real: each release's digest is printed in
-# the publish job's summary, and the digest wins over the tag when both
-# are set.
+# The tssc image: the binary with the SBOM merge logic (no buildah or
+# syft inside -- the task runs those from their own images). The default
+# is the moving `latest` tag, for trying the chart out. Pin by digest
+# for anything real: each release's digest is printed in the publish
+# job's summary, and the digest wins over the tag when both are set.
 image:
   repository: quay.io/project-lightpath/tssc-cli-tools
   tag: "latest"

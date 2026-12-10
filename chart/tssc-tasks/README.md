@@ -39,8 +39,8 @@ Consume it pinned by version, for example with Helm:
       oci://quay.io/project-lightpath/tssc-tasks --version 0.1.0
 
 Or as a chart dependency from the consuming pattern's `Chart.yaml`. The
-merge step's image defaults to `quay.io/project-lightpath/tssc-cli-tools:latest`
-(the slim variant; set `image.digest` to pin it to the exact digest printed
-in the release job's summary, the digest wins over the tag when both are
-set). The buildah and syft step images are digest-pinned in `values.yaml`;
-override `buildahImage` or `syftImage` to swap or upgrade either tool.
+merge step's image defaults to `quay.io/project-lightpath/tssc-cli-tools:latest`;
+set `image.digest` to pin it to the exact digest printed in the release
+job's summary (the digest wins over the tag when both are set). The buildah
+and syft step images are digest-pinned in `values.yaml`; override
+`buildahImage` or `syftImage` to swap or upgrade either tool.

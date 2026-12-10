@@ -213,6 +213,6 @@ func TestAddImageLabelsWithoutLabelsIsNoop(t *testing.T) {
 	}
 	b, _ := os.ReadFile(sbomPath)
 	if string(b) != original {
-		t.Error("SBOM without labels in the layout should be rewritten to the same content")
+		t.Error("SBOM whose image has no labels should be left untouched")
 	}
 }
