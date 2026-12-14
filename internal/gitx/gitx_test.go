@@ -1,6 +1,9 @@
 package gitx
 
 import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,6 +201,68 @@ func TestIntegrateRemoteKeepsPushFastForward(t *testing.T) {
 	}
 }
 
+// A re-run whose bump touches the same manifest line as the previous run's
+// must not stall on a rebase conflict: the newest remediation is
+// authoritative, so the remote ends up with this run's version.
+func TestIntegrateRemotePrefersNewRunOnConflict(t *testing.T) {
+	r, dir := newRepo(t)
+
+	remote := t.TempDir()
+	if _, err := r.Run("init", "--bare", "-b", "main", remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run("remote", "add", "origin", remote); err != nil {
+		t.Fatal(err)
+	}
+	branch := "remediation/cve-1"
+
+	// First run: bump the same manifest line to 1.1 and push.
+	if err := r.CheckoutBranch(branch); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.1")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("first bump"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Push("origin", branch, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second run from a fresh-clone-equivalent state: the branch is
+	// recreated from main, whose manifest is the original one again, and
+	// bumped to 1.2 -- the same line the remote's commit set to 1.1.
+	if _, err := r.Run("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckoutBranch(branch); err != nil { // resets to main
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.2")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("second bump"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.IntegrateRemote("origin", branch, ""); err != nil {
+		t.Fatalf("IntegrateRemote: %v", err)
+	}
+	if err := r.Push("origin", branch, ""); err != nil {
+		t.Fatalf("push after integration: %v", err)
+	}
+	out, err := r.Run("--git-dir", remote, "show", branch+":pom.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "dependency-version=1.2" {
+		t.Errorf("remote manifest = %q, want this run's 1.2 bump", out)
+	}
+}
+
 func TestIntegrateRemoteNoRemoteBranch(t *testing.T) {
 	r, _ := newRepo(t)
 	remote := t.TempDir()
@@ -258,5 +323,46 @@ func TestPushToFileRemote(t *testing.T) {
 	}
 	if rev != pushed {
 		t.Errorf("remote head %s != local %s", pushed, rev)
+	}
+}
+
+func TestPushAuthenticatesAgainstPushURL(t *testing.T) {
+	r, _ := newRepo(t)
+
+	// Push auth must be scoped to the push URL, which can differ from the
+	// fetch URL. A server that records the Authorization header and rejects
+	// the push proves the header reached the push URL -- before this used
+	// the fetch URL, git's URL matching silently dropped the header and the
+	// server never saw one.
+	var gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotHeader = req.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+
+	if _, err := r.Run("remote", "add", "origin", "https://fetch.example.com/acme/app.git"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run("remote", "set-url", "--push", "origin", srv.URL+"/push.git"); err != nil {
+		t.Fatal(err)
+	}
+
+	// PushURL reports the push URL when set, not the fetch URL.
+	pushURL, err := r.PushURL("origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushURL != srv.URL+"/push.git" {
+		t.Errorf("PushURL = %q, want %q", pushURL, srv.URL+"/push.git")
+	}
+
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:sekrit"))
+	err = r.Push("origin", "main", header)
+	if err == nil {
+		t.Fatal("push against a non-git server unexpectedly succeeded")
+	}
+	if gotHeader != "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:sekrit")) {
+		t.Errorf("push URL saw Authorization %q, want the configured header", gotHeader)
 	}
 }

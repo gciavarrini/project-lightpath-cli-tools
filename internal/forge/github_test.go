@@ -71,7 +71,7 @@ func newGitHubTestServer(t *testing.T) (*httptest.Server, *githubRecorder) {
 	// An endpoint that always rejects, to see auth failures surface.
 	mux.HandleFunc("/repos/acme/denied/pulls", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+		writeBody(t, w, `{"message":"Bad credentials"}`)
 	})
 
 	srv := httptest.NewServer(mux)
@@ -97,6 +97,16 @@ func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		t.Fatalf("encoding response: %v", err)
+	}
+}
+
+// writeBody writes a fixed response body, reporting a failed write to the
+// test rather than discarding it: a fixture that fails to answer is a broken
+// fixture, not a passing test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Errorf("writing response body: %v", err)
 	}
 }
 

@@ -67,19 +67,19 @@ func newPRTestEnv(t *testing.T) *prTestEnv {
 		case http.MethodGet:
 			head := r.URL.Query().Get("head")
 			if env.openHead != "" && head == env.openHead {
-				_, _ = io.WriteString(w, `[{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open","title":"t"}]`)
+				writeBody(t, w, `[{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open","title":"t"}]`)
 				return
 			}
-			_, _ = io.WriteString(w, `[]`)
+			writeBody(t, w, `[]`)
 		case http.MethodPost:
 			env.forge.createCalls++
-			_, _ = io.WriteString(w, `{"number":42,"html_url":"https://forge/acme/app/pull/42","state":"open"}`)
+			writeBody(t, w, `{"number":42,"html_url":"https://forge/acme/app/pull/42","state":"open"}`)
 		}
 	})
 	mux.HandleFunc("/repos/acme/app/pulls/7", func(w http.ResponseWriter, r *http.Request) {
 		env.forge.record(r)
 		env.forge.updateCalls++
-		_, _ = io.WriteString(w, `{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open"}`)
+		writeBody(t, w, `{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open"}`)
 	})
 
 	// GitLab-shaped routes over the same repository, so the same environment
@@ -89,19 +89,19 @@ func newPRTestEnv(t *testing.T) *prTestEnv {
 		switch r.Method {
 		case http.MethodGet:
 			if env.openHead != "" && r.URL.Query().Get("source_branch") == env.openHead {
-				_, _ = io.WriteString(w, `[{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}]`)
+				writeBody(t, w, `[{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}]`)
 				return
 			}
-			_, _ = io.WriteString(w, `[]`)
+			writeBody(t, w, `[]`)
 		case http.MethodPost:
 			env.forge.createCalls++
-			_, _ = io.WriteString(w, `{"iid":42,"web_url":"https://forge/acme/app/-/merge_requests/42","state":"opened"}`)
+			writeBody(t, w, `{"iid":42,"web_url":"https://forge/acme/app/-/merge_requests/42","state":"opened"}`)
 		}
 	})
 	mux.HandleFunc("/api/v4/projects/acme%2Fapp/merge_requests/7", func(w http.ResponseWriter, r *http.Request) {
 		env.forge.record(r)
 		env.forge.updateCalls++
-		_, _ = io.WriteString(w, `{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}`)
+		writeBody(t, w, `{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}`)
 	})
 	env.srv = httptest.NewServer(mux)
 	t.Cleanup(env.srv.Close)
@@ -171,6 +171,16 @@ func write(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeBody writes a fixed HTTP response body, reporting a failed write to
+// the test rather than discarding it: a fixture that fails to answer is a
+// broken fixture, not a passing test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Errorf("writing response body: %v", err)
 	}
 }
 
@@ -329,7 +339,7 @@ func TestPRCreateAuthFailureIsClear(t *testing.T) {
 	// Point at a URL that answers 401 on every route.
 	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+		writeBody(t, w, `{"message":"Bad credentials"}`)
 	}))
 	t.Cleanup(denied.Close)
 
@@ -408,6 +418,16 @@ func TestRedactURL(t *testing.T) {
 	}
 	if got := redactURL("https://github.com/acme/app.git"); got != "https://github.com/acme/app.git" {
 		t.Errorf("URL without credentials changed: %q", got)
+	}
+	// A URL url.Parse rejects must not be returned raw: it can still carry
+	// credentials, which would flow straight into an error message.
+	bad := "https://user:sekrit@github.com/%zz"
+	got = redactURL(bad)
+	if strings.Contains(got, "sekrit") {
+		t.Errorf("credentials leaked from unparseable URL: %q", got)
+	}
+	if _, err := slugFromRemote(bad, "github"); err != nil && strings.Contains(err.Error(), "sekrit") {
+		t.Errorf("credentials leaked through slugFromRemote error: %v", err)
 	}
 }
 

@@ -363,7 +363,16 @@ func slugFromRemote(remoteURL, forgeName string) (string, error) {
 // their embedded token into logs.
 func redactURL(s string) string {
 	u, err := url.Parse(s)
-	if err != nil || u.User == nil {
+	if err != nil {
+		// Unparseable but may still carry credentials; dropping everything
+		// after the scheme is the only safe answer -- returning the raw
+		// string would leak them into the error message and stderr.
+		if i := strings.Index(s, "://"); i >= 0 {
+			return s[:i+3] + "***"
+		}
+		return "***"
+	}
+	if u.User == nil {
 		return s
 	}
 	u.User = url.User("***")

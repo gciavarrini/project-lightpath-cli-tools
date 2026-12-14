@@ -153,6 +153,15 @@ func (r *Repo) RemoteURL(name string) (string, error) {
 	return r.Run("remote", "get-url", name)
 }
 
+// PushURL returns the URL git pushes to for the named remote. It is the
+// pushurl when one is configured, and the fetch URL otherwise. Push
+// authentication must be scoped here, not to the fetch URL: git's URL
+// matching silently ignores the header when the two differ, and the push
+// then fails authentication. Fetching keeps using RemoteURL.
+func (r *Repo) PushURL(name string) (string, error) {
+	return r.Run("remote", "get-url", "--push", name)
+}
+
 // IntegrateRemote rebases the committed branch onto the remote's copy of the
 // same branch, when one exists, so the push that follows is a fast-forward.
 //
@@ -188,10 +197,15 @@ func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
 	}
 	// Rebasing replays the commits, so like Commit it needs an identity the
 	// pipeline's checkout does not have; give it the same one.
+	//
+	// -X theirs: a re-run whose manifest bump touches the same line as the
+	// previous run's must not stall the pipeline with a conflict -- the
+	// newest remediation is authoritative by definition, so overlapping
+	// hunks resolve in this run's favor and the push can proceed.
 	if _, err := r.Run(
 		"-c", "user.name=tssc-remediation",
 		"-c", "user.email=tssc-remediation@localhost",
-		"rebase", "FETCH_HEAD"); err != nil {
+		"rebase", "-X", "theirs", "FETCH_HEAD"); err != nil {
 		// Leave the checkout as it was; a half-finished rebase is worse
 		// than the failure that stopped it.
 		_, _ = r.Run("rebase", "--abort")
@@ -206,9 +220,9 @@ func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
 // BasicAuthHeader); empty means authenticate as the environment's user, which
 // is right for file:// and ssh:// remotes.
 func (r *Repo) Push(remote, branch, authHeader string) error {
-	remoteURL, err := r.RemoteURL(remote)
+	remoteURL, err := r.PushURL(remote)
 	if err != nil {
-		return fmt.Errorf("reading remote %q: %w", remote, err)
+		return fmt.Errorf("reading push URL of remote %q: %w", remote, err)
 	}
 	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", branch, branch)
 	args := []string{"push", remote, refspec}
