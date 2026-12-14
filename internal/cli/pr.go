@@ -391,7 +391,7 @@ func remoteDefaultBranch(repo *gitx.Repo, remote, authHeader string) (string, er
 		if urlErr != nil {
 			return "", urlErr
 		}
-		out, err = repo.RunAuthed(args, remoteURL, authHeader)
+		out, err = repo.RunAuthed(args, authHeader, remoteURL)
 	} else {
 		out, err = repo.Run(args...)
 	}

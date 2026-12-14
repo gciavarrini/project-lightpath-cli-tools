@@ -222,6 +222,55 @@ func TestCheckoutBranchConflictPrefersIncomingEdits(t *testing.T) {
 	}
 }
 
+// An untracked incoming file that the retained branch already tracks would
+// make the stash restore refuse with "already exists" and kill the run
+// before the push (CodeRabbit's reproduction). The incoming file must win,
+// and the branch's committed copy must survive in its history.
+func TestCheckoutBranchUntrackedCollisionPrefersIncoming(t *testing.T) {
+	r, dir := newRepo(t)
+
+	// The previous run committed a generated test on the branch.
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "src", "test", "Gen.java"), "old generated")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("generated test"); err != nil {
+		t.Fatal(err)
+	}
+	oldCommit, err := r.Run("rev-parse", "remediation/cve-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A later run on main produces its own version at the same path,
+	// untracked, alongside an unrelated uncommitted bump.
+	if _, err := r.Run("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.2")
+	writeFile(t, filepath.Join(dir, "src", "test", "Gen.java"), "new generated")
+
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatalf("switch with colliding untracked file: %v", err)
+	}
+	if got, err := r.Run("rev-parse", "remediation/cve-1"); err != nil || got != oldCommit {
+		t.Errorf("branch commit lost: %q, want %q (err %v)", got, oldCommit, err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "src", "test", "Gen.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "new generated" {
+		t.Errorf("incoming file = %q, want the incoming %q to win", content, "new generated")
+	}
+	if out, err := r.Run("stash", "list"); err != nil || out != "" {
+		t.Errorf("stash left behind: %q (err %v)", out, err)
+	}
+}
+
 func TestIntegrateRemoteKeepsPushFastForward(t *testing.T) {
 	r, dir := newRepo(t)
 
@@ -420,7 +469,7 @@ func TestPushToFileRemote(t *testing.T) {
 	}
 }
 
-func TestPushAuthenticatesAgainstPushURL(t *testing.T) {
+func TestPushAuthenticatesAgainstPushURLs(t *testing.T) {
 	r, _ := newRepo(t)
 
 	// Push auth must be scoped to the push URL, which can differ from the
@@ -438,17 +487,21 @@ func TestPushAuthenticatesAgainstPushURL(t *testing.T) {
 	if _, err := r.Run("remote", "add", "origin", "https://fetch.example.com/acme/app.git"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Run("remote", "set-url", "--push", "origin", srv.URL+"/push.git"); err != nil {
+	// Two push URLs: git pushes to EVERY configured one, so auth must cover
+	// each, and PushURLs must report both rather than only the first.
+	if _, err := r.Run("remote", "set-url", "--push", "origin", srv.URL+"/one.git"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run("remote", "set-url", "--add", "--push", "origin", "https://two.example.com/app.git"); err != nil {
 		t.Fatal(err)
 	}
 
-	// PushURL reports the push URL when set, not the fetch URL.
-	pushURL, err := r.PushURL("origin")
+	urls, err := r.PushURLs("origin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pushURL != srv.URL+"/push.git" {
-		t.Errorf("PushURL = %q, want %q", pushURL, srv.URL+"/push.git")
+	if len(urls) != 2 || urls[0] != srv.URL+"/one.git" || urls[1] != "https://two.example.com/app.git" {
+		t.Errorf("PushURLs = %q, want [%q %q]", urls, srv.URL+"/one.git", "https://two.example.com/app.git")
 	}
 
 	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:sekrit"))
@@ -458,5 +511,37 @@ func TestPushAuthenticatesAgainstPushURL(t *testing.T) {
 	}
 	if gotHeader != "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:sekrit")) {
 		t.Errorf("push URL saw Authorization %q, want the configured header", gotHeader)
+	}
+}
+
+// A multi-URL push cannot be exercised end to end against two servers -- git
+// stops at the first failure -- so the per-URL scoping of the header is
+// verified through git's own config resolution: every configured URL must
+// resolve the header, and an unlisted URL must not see it.
+func TestRunAuthedScopesHeaderToEveryURL(t *testing.T) {
+	r, _ := newRepo(t)
+	url1 := "https://one.example.com/a.git"
+	url2 := "https://two.example.com/b.git"
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:sekrit"))
+
+	for _, u := range []string{url1, url2} {
+		out, err := r.RunAuthed([]string{"config", "--get-urlmatch", "http.extraheader", u}, header, url1, url2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != header {
+			t.Errorf("git resolves no header for %s: %q, want %q", u, out, header)
+		}
+	}
+
+	// An URL outside the configured set must not get the header: scoping
+	// that leaks would mean credentials sent to the wrong host. --get-urlmatch
+	// exits 1 when nothing is set, which is exactly the wanted outcome.
+	out, err := r.RunAuthed([]string{"config", "--get-urlmatch", "http.extraheader", "https://three.example.com/c.git"}, header, url1, url2)
+	if err != nil && out != "" {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Errorf("unconfigured URL resolves header %q, want none", out)
 	}
 }

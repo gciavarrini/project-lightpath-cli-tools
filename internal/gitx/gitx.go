@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -36,22 +37,26 @@ func (r *Repo) Run(args ...string) (string, error) {
 	return r.run(args, nil)
 }
 
-// RunAuthed executes git with an Authorization header scoped to remoteURL,
-// configured out-of-band through git's env-var configuration so the token
-// never appears in a process listing.
+// RunAuthed executes git with an Authorization header scoped to every given
+// remote URL, configured out-of-band through git's env-var configuration so
+// the token never appears in a process listing.
 //
 // The header key must carry the remote's full URL: git's URL matching
 // silently ignores broader forms (http.https://.extraHeader), which an
 // end-to-end GIT_CURL_VERBOSE trace confirmed -- the header just never got
-// sent. Scoped to the exact URL, git sends it.
-func (r *Repo) RunAuthed(args []string, remoteURL, authHeader string) (string, error) {
-	key := "http." + remoteURL + ".extraHeader"
-	out, err := r.run(args, func(cmd *exec.Cmd) {
-		cmd.Env = append(os.Environ(),
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0="+key,
-			"GIT_CONFIG_VALUE_0="+authHeader,
+// sent. Scoped to the exact URL, git sends it. One key per URL, because git
+// pushes to every configured push URL and a later URL would silently miss
+// a header scoped only to the first.
+func (r *Repo) RunAuthed(args []string, authHeader string, remoteURLs ...string) (string, error) {
+	env := append(os.Environ(), fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(remoteURLs)))
+	for i, u := range remoteURLs {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=http.%s.extraHeader", i, u),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, authHeader),
 		)
+	}
+	out, err := r.run(args, func(cmd *exec.Cmd) {
+		cmd.Env = env
 	})
 	if err != nil {
 		return out, fmt.Errorf("%s", redact(err.Error(), authHeader))
@@ -140,6 +145,27 @@ func (r *Repo) CheckoutBranch(name string) error {
 	if nothingStashed {
 		return nil
 	}
+	// The stash's untracked files (its third parent) restore into the
+	// working tree at their original paths. When the branch already tracks
+	// a file at such a path, pop refuses with "already exists" and the run
+	// dies before the push. The incoming file is authoritative -- the same
+	// newest-run-wins policy -- so remove the branch's copy first; its
+	// committed content stays in the branch history either way, and Stage
+	// records the incoming content as a modification.
+	if untracked, uerr := r.Run("ls-tree", "-r", "--name-only", "stash@{0}^3"); uerr == nil {
+		for _, path := range strings.Split(untracked, "\n") {
+			if path == "" {
+				continue
+			}
+			// Only files the branch actually tracks can collide; the
+			// checkout left them in the working tree.
+			if tracked, terr := r.Run("ls-files", "--", path); terr == nil && tracked != "" {
+				if err := os.Remove(filepath.Join(r.dir, path)); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("clearing %s for the incoming %s: %w", path, name, err)
+				}
+			}
+		}
+	}
 	popOut, popErr := r.Run("stash", "pop")
 	if popErr == nil {
 		return nil
@@ -207,13 +233,24 @@ func (r *Repo) RemoteURL(name string) (string, error) {
 	return r.Run("remote", "get-url", name)
 }
 
-// PushURL returns the URL git pushes to for the named remote. It is the
-// pushurl when one is configured, and the fetch URL otherwise. Push
-// authentication must be scoped here, not to the fetch URL: git's URL
-// matching silently ignores the header when the two differ, and the push
-// then fails authentication. Fetching keeps using RemoteURL.
-func (r *Repo) PushURL(name string) (string, error) {
-	return r.Run("remote", "get-url", "--push", name)
+// PushURLs returns every URL git pushes to for the named remote: the
+// pushurl list when one is configured -- git pushes to ALL of them -- and
+// the fetch URL otherwise. Push authentication must be scoped to each of
+// these, not to the fetch URL: git's URL matching silently ignores the
+// header when the URLs differ, and the push then fails authentication.
+// Fetching keeps using RemoteURL.
+func (r *Repo) PushURLs(name string) ([]string, error) {
+	out, err := r.Run("remote", "get-url", "--push", "--all", name)
+	if err != nil {
+		return nil, err
+	}
+	var urls []string
+	for _, line := range strings.Split(out, "\n") {
+		if line != "" {
+			urls = append(urls, line)
+		}
+	}
+	return urls, nil
 }
 
 // IntegrateRemote rebases the committed branch onto the remote's copy of the
@@ -231,7 +268,7 @@ func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
 	}
 	run := func(args ...string) (string, error) {
 		if authHeader != "" {
-			return r.RunAuthed(args, remoteURL, authHeader)
+			return r.RunAuthed(args, authHeader, remoteURL)
 		}
 		return r.Run(args...)
 	}
@@ -274,14 +311,14 @@ func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
 // BasicAuthHeader); empty means authenticate as the environment's user, which
 // is right for file:// and ssh:// remotes.
 func (r *Repo) Push(remote, branch, authHeader string) error {
-	remoteURL, err := r.PushURL(remote)
+	remoteURLs, err := r.PushURLs(remote)
 	if err != nil {
-		return fmt.Errorf("reading push URL of remote %q: %w", remote, err)
+		return fmt.Errorf("reading push URLs of remote %q: %w", remote, err)
 	}
 	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", branch, branch)
 	args := []string{"push", remote, refspec}
 	if authHeader != "" {
-		_, err = r.RunAuthed(args, remoteURL, authHeader)
+		_, err = r.RunAuthed(args, authHeader, remoteURLs...)
 	} else {
 		_, err = r.Run(args...)
 	}
