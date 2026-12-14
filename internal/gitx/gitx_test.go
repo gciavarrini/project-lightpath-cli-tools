@@ -135,6 +135,93 @@ func TestCheckoutBranchCarriesUncommittedChanges(t *testing.T) {
 	}
 }
 
+// A retained local branch keeps its commits when a later run switches to
+// it: checkout -B used to reset it to the current HEAD, silently discarding
+// anything a previous run had committed but failed to push.
+func TestCheckoutBranchKeepsUnpushedCommits(t *testing.T) {
+	r, dir := newRepo(t)
+
+	// A previous run's commit on the branch -- pushed nowhere.
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.1")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("unpushed bump"); err != nil {
+		t.Fatal(err)
+	}
+	oldCommit, err := r.Run("rev-parse", "remediation/cve-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A later run, back on main with a fresh uncommitted bump.
+	if _, err := r.Run("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.2")
+
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatalf("switch to retained branch: %v", err)
+	}
+	if got, err := r.Run("rev-parse", "remediation/cve-1"); err != nil || got != oldCommit {
+		t.Errorf("unpushed commit lost: branch = %q, want %q (err %v)", got, oldCommit, err)
+	}
+	if b, _ := r.CurrentBranch(); b != "remediation/cve-1" {
+		t.Errorf("on branch %q", b)
+	}
+	// The incoming uncommitted bump carried across the switch.
+	content, err := os.ReadFile(filepath.Join(dir, "pom.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "dependency-version=1.2" {
+		t.Errorf("working tree = %q, want the incoming 1.2 bump", content)
+	}
+}
+
+// When the retained branch's committed content clashes with the incoming
+// uncommitted edits, the incoming edits win -- the newest run is
+// authoritative, the same policy IntegrateRemote applies.
+func TestCheckoutBranchConflictPrefersIncomingEdits(t *testing.T) {
+	r, dir := newRepo(t)
+
+	// The branch holds a committed manifest.
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.1")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("old bump"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A later run on main edits the same line differently, uncommitted.
+	if _, err := r.Run("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.2")
+
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatalf("switch with conflicting edits: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "pom.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "dependency-version=1.2" {
+		t.Errorf("working tree = %q, want the incoming 1.2 edit to win", content)
+	}
+	// Nothing left in the stash: the conflict was consumed.
+	if out, err := r.Run("stash", "list"); err != nil || out != "" {
+		t.Errorf("stash left behind: %q (err %v)", out, err)
+	}
+}
+
 func TestIntegrateRemoteKeepsPushFastForward(t *testing.T) {
 	r, dir := newRepo(t)
 
@@ -163,13 +250,16 @@ func TestIntegrateRemoteKeepsPushFastForward(t *testing.T) {
 	}
 
 	// Second run from a fresh-clone-equivalent state: the local branch is
-	// recreated from main (checkout -B), carrying a NEW change (say, a
-	// generated test file). Without integrating the remote branch, the push
-	// would be a non-fast-forward and git would reject it.
+	// gone (a fresh clone would not have it), carrying a NEW change (say,
+	// a generated test file). Without integrating the remote branch, the
+	// push would be a non-fast-forward and git would reject it.
 	if _, err := r.Run("checkout", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.CheckoutBranch(branch); err != nil { // resets to main
+	if _, err := r.Run("branch", "-D", branch); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckoutBranch(branch); err != nil { // recreated from main
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "src", "test", "Gen.java"), "generated")
@@ -231,13 +321,17 @@ func TestIntegrateRemotePrefersNewRunOnConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Second run from a fresh-clone-equivalent state: the branch is
-	// recreated from main, whose manifest is the original one again, and
-	// bumped to 1.2 -- the same line the remote's commit set to 1.1.
+	// Second run from a fresh-clone-equivalent state: the local branch is
+	// gone (a fresh clone would not have it), so it is recreated from main,
+	// whose manifest is the original one again, and bumped to 1.2 -- the
+	// same line the remote's commit set to 1.1.
 	if _, err := r.Run("checkout", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.CheckoutBranch(branch); err != nil { // resets to main
+	if _, err := r.Run("branch", "-D", branch); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckoutBranch(branch); err != nil { // recreated from main
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "pom.xml"), "dependency-version=1.2")

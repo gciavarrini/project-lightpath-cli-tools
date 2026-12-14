@@ -73,7 +73,10 @@ func (r *Repo) run(args []string, setup func(*exec.Cmd)) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+		// Return the partial stdout too: some commands report state there
+		// even while failing (git stash pop prints "CONFLICT" on stdout),
+		// and callers need it to tell failure modes apart.
+		return strings.TrimSpace(string(out)), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -90,15 +93,21 @@ func (r *Repo) CurrentBranch() (string, error) {
 	return r.Run("rev-parse", "--abbrev-ref", "HEAD")
 }
 
-// CheckoutBranch puts the repository on branch. Already on it: nothing to
-// do. Otherwise the branch is (re)created at the current HEAD with checkout
-// -B: the start point is the commit we are standing on, so uncommitted
-// edits -- the manifest bump and generated tests -- carry across untouched.
+// CheckoutBranch puts the repository on branch, without losing anything a
+// previous run may have left behind. Already on it: nothing to do.
 //
-// -B deliberately resets an existing local branch to HEAD: any commits it
-// held were pushed by a previous run and are re-integrated from the remote
-// by IntegrateRemote, so nothing is lost and local and pushed state cannot
-// diverge silently.
+// Branch absent (the fresh-checkout case, the common one): it is created at
+// the current HEAD with checkout -B, so uncommitted edits -- the manifest
+// bump and generated tests -- carry across untouched.
+//
+// Branch present: it is checked out as-is, NOT reset. checkout -B would
+// reset it to the current HEAD and silently discard commits a previous run
+// had committed but failed to push; IntegrateRemote re-integrates what the
+// remote holds, but only the remote's copy -- unpushed local commits would
+// be gone for good. Dirty edits that clash with the branch's content are
+// stashed across the switch and restored afterwards; a restore conflict
+// resolves in favor of the incoming edits, the same newest-run-wins policy
+// IntegrateRemote applies.
 func (r *Repo) CheckoutBranch(name string) error {
 	cur, err := r.CurrentBranch()
 	if err != nil {
@@ -107,8 +116,53 @@ func (r *Repo) CheckoutBranch(name string) error {
 	if cur == name {
 		return nil
 	}
-	_, err = r.Run("checkout", "-B", name)
-	return err
+	if _, err := r.Run("rev-parse", "--verify", "--quiet", "refs/heads/"+name); err != nil {
+		// rev-parse failing means the branch does not exist yet: create it
+		// where we stand, keeping the working tree (and its uncommitted
+		// bump) exactly as it is.
+		_, err = r.Run("checkout", "-B", name)
+		return err
+	}
+
+	stashOut, err := r.Run("stash", "push", "--include-untracked",
+		"-m", "tssc: carry uncommitted edits across branch switch")
+	if err != nil {
+		return fmt.Errorf("stashing local changes to reach branch %s: %w", name, err)
+	}
+	nothingStashed := strings.Contains(stashOut, "No local changes to save")
+	if _, err := r.Run("checkout", name); err != nil {
+		if !nothingStashed {
+			// We never switched: put the edits back where they were.
+			_, _ = r.Run("stash", "pop")
+		}
+		return err
+	}
+	if nothingStashed {
+		return nil
+	}
+	popOut, popErr := r.Run("stash", "pop")
+	if popErr == nil {
+		return nil
+	}
+	// git reports merge conflicts on stdout, not stderr, so popOut -- not
+	// the error text -- is where "CONFLICT" shows up.
+	if !strings.Contains(popOut, "CONFLICT") {
+		return fmt.Errorf("restoring local changes on branch %s: %w", name, popErr)
+	}
+	// The branch's content conflicts with the incoming edits. The newest
+	// run is authoritative: take the stashed (incoming) side everywhere.
+	if _, err := r.Run("checkout", "--theirs", "--", "."); err != nil {
+		return fmt.Errorf("resolving restored changes on branch %s: %w", name, err)
+	}
+	if _, err := r.Run("add", "-A"); err != nil {
+		return fmt.Errorf("staging resolved changes on branch %s: %w", name, err)
+	}
+	// pop leaves the stash entry behind when it conflicts; ours is the top
+	// of the stack because nothing else ran in between.
+	if _, err := r.Run("stash", "drop"); err != nil {
+		return fmt.Errorf("dropping consumed stash on branch %s: %w", name, err)
+	}
+	return nil
 }
 
 // Stage records paths (relative to the repo root) in the index. Empty paths
