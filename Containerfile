@@ -35,7 +35,12 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
       -o /tmp/tssc ./cmd/tssc
 
 
-FROM registry.access.redhat.com/ubi9/ubi-micro:latest
+# ubi9-minimal, not ubi9-micro: micro has no package manager and no shell,
+# but `tssc pr create` drives git in the checkout, so the runtime image must
+# carry git. minimal + git-core stays as small as that allows.
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+
+RUN microdnf install -y git-core && microdnf clean all
 
 # go-toolset builds as a non-root user, which cannot create a directory at the
 # filesystem root, so the binary is written to /tmp rather than /out.

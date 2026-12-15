@@ -11,9 +11,11 @@ built as one Go binary in one container image.
 cmd/tssc/            single entrypoint
 internal/
   cli/               subcommand wiring, flag surface, env fallbacks
+  forge/             git-forge interface (find/create/update PR); GitHub and GitLab impls
+  gitx/              git plumbing: branch, stage, commit, push
   tekton/            result files, CA bundle
   version/           build metadata stamped in by the linker
-tekton/tasks/        thin Task wrappers that exec the binary
+chart/tssc-tasks/    thin Tekton Task wrappers, as a Helm chart
 ```
 
 The image also installs busybox-style symlinks, so a Task can call

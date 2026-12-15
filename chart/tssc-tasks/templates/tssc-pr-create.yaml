@@ -1,0 +1,94 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: tssc-pr-create
+  labels:
+    app.kubernetes.io/part-of: maven-build-ci
+  annotations:
+    tekton.dev/source: https://github.com/project-lightpath/cli-tools
+    tekton.dev/tags: "security, remediation, pull-request"
+spec:
+  description: >-
+    Commit the remediation changes (dependency manifest and generated tests,
+    when present) to a deterministic branch and open a single pull request
+    linked to the CVE issue, using tssc pr create. Idempotent: when an open
+    remediation PR for the branch already exists it is updated in place.
+  params:
+    - name: SUBDIRECTORY
+      type: string
+      default: source
+      description: Subdirectory of the source workspace holding the checkout.
+    - name: CVE_ID
+      type: string
+      description: CVE identifier this remediation addresses (e.g. CVE-2026-1234).
+    - name: PACKAGE
+      type: string
+      default: ""
+      description: Package coordinate being remediated (groupId:artifactId).
+    - name: FIXED_VERSION
+      type: string
+      default: ""
+      description: Version the package is being updated to.
+    - name: TICKET_ID
+      type: string
+      default: ""
+      description: Issue or ticket identifier to reference in the pull request.
+    - name: BRANCH
+      type: string
+      default: ""
+      description: "Branch name override (default: derived from CVE and package)."
+    - name: BASE_BRANCH
+      type: string
+      default: ""
+      description: "Branch to target (default: the remote's default branch)."
+    - name: FORGE
+      type: string
+      default: github
+      description: "Git forge hosting the repository (github or gitlab)."
+    - name: SLUG
+      type: string
+      default: ""
+      description: "Repository path on the forge as owner/repo (default: parsed from the git remote)."
+    - name: API_URL
+      type: string
+      default: ""
+      description: Forge API base URL override.
+    - name: DRY_RUN
+      type: string
+      default: "false"
+      description: Prepare the branch without pushing or opening a PR.
+  results:
+    - name: pr-url
+      description: URL of the created or updated pull request.
+    - name: pr-number
+      description: Number of the created or updated pull request.
+  workspaces:
+    - name: source
+  steps:
+    - name: open-pr
+      image: "{{ .Values.image.repository }}{{ with .Values.image.digest }}@{{ . }}{{ else }}:{{ $.Values.image.tag }}{{ end }}"
+      imagePullPolicy: Always
+      securityContext:
+        # The checkout is owned by UID 0, and tssc commits to it in place.
+        runAsUser: 0
+      command: ["/usr/bin/tssc"]
+      args:
+        - pr
+        - create
+        - --repo=$(workspaces.source.path)/$(params.SUBDIRECTORY)
+        - --cve=$(params.CVE_ID)
+        - --package=$(params.PACKAGE)
+        - --version=$(params.FIXED_VERSION)
+        - --ticket=$(params.TICKET_ID)
+        - --branch=$(params.BRANCH)
+        - --base=$(params.BASE_BRANCH)
+        - --forge=$(params.FORGE)
+        - --slug=$(params.SLUG)
+        - --api-url=$(params.API_URL)
+        - --dry-run=$(params.DRY_RUN)
+      env:
+        - name: FORGE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: forge-token
+              key: token

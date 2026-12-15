@@ -1,0 +1,8 @@
+apiVersion: v2
+name: tssc-tasks
+description: >
+  Thin Tekton Task wrappers around the tssc CLI. Tasks map params to flags
+  and nothing else -- all logic lives in the tested Go binary.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
