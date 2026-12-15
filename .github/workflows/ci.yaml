@@ -145,6 +145,18 @@ jobs:
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
 
+      # The runtime stage runs microdnf to install git-core, which executes
+      # target-arch code: the arm64 build needs QEMU emulation. ubuntu-latest
+      # runners have no aarch64 binfmt handler registered by default -- the
+      # build stage needs none (it cross-compiles from the native builder),
+      # which is why multi-arch publishing worked before the runtime stage
+      # grew a RUN step. qemu-user-static registers the handlers for every
+      # container runtime on the host, podman included.
+      - name: Register QEMU for the arm64 build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+
       - name: Build multi-arch image
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -152,9 +164,9 @@ jobs:
           BUILD_TAG: ${{ steps.meta.outputs.build_tag }}
         run: |
           set -euo pipefail
-          # Both architectures cross-compile from the native builder, so this
-          # costs about as much as a single-arch build. See the
-          # --platform=$BUILDPLATFORM note in the Containerfile.
+          # The Go build cross-compiles from the native builder (see the
+          # --platform=$BUILDPLATFORM note in the Containerfile); only the
+          # runtime stage's microdnf runs under emulation.
           podman build \
             --platform linux/amd64,linux/arm64 \
             --manifest "${IMAGE}:${BUILD_TAG}" \
