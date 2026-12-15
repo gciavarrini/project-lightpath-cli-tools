@@ -215,26 +215,38 @@ jobs:
           fi
 
           echo "$QUAY_TOKEN" | helm registry login quay.io -u "$QUAY_USERNAME" --password-stdin
-          # helm package announces the archive on stdout ("Created: ..." on
-          # helm 3, a longer sentence on helm 4); build the path from the
-          # chart name and version instead of parsing that line.
-          chart_name="$(sed -n 's/^name:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
-          chart_dir="$(mktemp -d)"
-          helm package chart/tssc-tasks --destination "${chart_dir}" >/dev/null
-          chart_out="${chart_dir}/${chart_name}-${chart_version}.tgz"
-          test -f "${chart_out}"
-          # helm push prints the ref with its digest; capture it for the
-          # summary so consumers can pin the chart, not just the image.
-          push_output="$(helm push "${chart_out}" oci://quay.io/project-lightpath)"
-          echo "${push_output}"
-          chart_ref="$(echo "${push_output}" | grep -o 'sha256:[0-9a-f]*' | head -n1)"
+          # OCI tags cannot be overwritten, so a re-run of this release
+          # would fail at the push. If the version is already published,
+          # keep that artifact instead of failing the job.
+          if helm pull oci://quay.io/project-lightpath/tssc-tasks --version "${chart_version}" --destination "$(mktemp -d)" >/dev/null 2>&1; then
+            echo "Chart version ${chart_version} is already published, keeping the existing artifact."
+            chart_ref=""
+          else
+            # helm package announces the archive on stdout ("Created: ..." on
+            # helm 3, a longer sentence on helm 4); build the path from the
+            # chart name and version instead of parsing that line.
+            chart_name="$(sed -n 's/^name:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
+            chart_dir="$(mktemp -d)"
+            helm package chart/tssc-tasks --destination "${chart_dir}" >/dev/null
+            chart_out="${chart_dir}/${chart_name}-${chart_version}.tgz"
+            test -f "${chart_out}"
+            # helm push prints the ref with its digest; capture it for the
+            # summary so consumers can pin the chart, not just the image.
+            push_output="$(helm push "${chart_out}" oci://quay.io/project-lightpath)"
+            echo "${push_output}"
+            chart_ref="$(echo "${push_output}" | grep -o 'sha256:[0-9a-f]*' | head -n1)"
+          fi
+          digest_cell="\`${chart_ref}\`"
+          if [[ -z "${chart_ref}" ]]; then
+            digest_cell="unchanged, this run kept the existing artifact"
+          fi
           {
             echo "### Published chart \`quay.io/project-lightpath/tssc-tasks\`"
             echo
             echo "| field | value |"
             echo "|---|---|"
             echo "| version | ${chart_version} |"
-            echo "| digest | \`${chart_ref}\` |"
+            echo "| digest | ${digest_cell} |"
             echo
             echo "Consume pinned by version:"
             echo '```'
