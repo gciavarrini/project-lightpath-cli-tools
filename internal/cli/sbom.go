@@ -70,20 +70,23 @@ merged SBOM would live as a registry blob.`,
 	f.StringVar(&o.sbomsDir, "sboms-dir", "",
 		"also copy the merged SBOM here as sbom-cyclonedx.json")
 	f.StringVar(&o.ociDir, "oci-dir", "",
-		"OCI image layout the image SBOM was scanned from; its config labels are restored into the image SBOM before the merge")
+		"OCI image layout the image SBOM was scanned from; its config labels are restored into the image SBOM for the merge")
 	_ = cmd.MarkFlagRequired("image")
 	return cmd
 }
 
 func runSbomMerge(cmd *cobra.Command, o *sbomMergeOpts) error {
-	if o.ociDir != "" {
-		if err := sbom.AddImageLabels(o.imageSBOM, o.ociDir); err != nil {
-			return err
-		}
-	}
 	imageDoc, err := os.ReadFile(o.imageSBOM)
 	if err != nil {
 		return fmt.Errorf("reading image SBOM: %w", err)
+	}
+	if o.ociDir != "" {
+		// In memory: the syft step may have written the scan as a
+		// different user than this container runs as.
+		imageDoc, err = sbom.AddImageLabels(imageDoc, o.ociDir)
+		if err != nil {
+			return err
+		}
 	}
 	sourceDoc, err := os.ReadFile(o.sourceSBOM)
 	if err != nil {

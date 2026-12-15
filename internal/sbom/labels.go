@@ -10,30 +10,29 @@ import (
 	"strings"
 )
 
-// AddImageLabels adds the OCI layout's config labels to the CycloneDX SBOM
-// at sbomPath as syft:image:labels:<name> metadata properties, and rewrites
-// the file.
+// AddImageLabels adds the OCI layout's config labels to a CycloneDX image
+// SBOM as syft:image:labels:<name> metadata properties and returns the
+// labeled document. The scan's file is never rewritten: the syft step may
+// have written it as a different user than this command runs as, and only
+// the merge needs the labels.
 //
 // syft wrote those properties itself up to 1.19; newer releases read the
 // labels but no longer encode them, and RHTPA Exploit Intelligence reads
 // org.opencontainers.image.source/revision from them. The injection is
-// idempotent, and a layout whose image config carries no labels is a no-op.
-func AddImageLabels(sbomPath, layoutDir string) error {
+// idempotent, and a layout whose image config carries no labels returns
+// the document unchanged.
+func AddImageLabels(doc []byte, layoutDir string) ([]byte, error) {
 	labels, err := imageLabels(layoutDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(labels) == 0 {
-		return nil
+		return doc, nil
 	}
 
-	doc, err := os.ReadFile(sbomPath)
-	if err != nil {
-		return fmt.Errorf("reading %s: %w", sbomPath, err)
-	}
 	fields, err := decodeDocument(doc, "image SBOM")
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	type property struct {
@@ -44,16 +43,16 @@ func AddImageLabels(sbomPath, layoutDir string) error {
 	// in metadata passes through untouched.
 	rawMetadata, ok := fields["metadata"]
 	if !ok {
-		return fmt.Errorf("image SBOM has no metadata block to attach labels to")
+		return nil, fmt.Errorf("image SBOM has no metadata block to attach labels to")
 	}
 	var metadataFields map[string]json.RawMessage
 	if err := json.Unmarshal(rawMetadata, &metadataFields); err != nil {
-		return fmt.Errorf("parsing image SBOM metadata: %w", err)
+		return nil, fmt.Errorf("parsing image SBOM metadata: %w", err)
 	}
 	var properties []property
 	if raw, ok := metadataFields["properties"]; ok {
 		if err := json.Unmarshal(raw, &properties); err != nil {
-			return fmt.Errorf("parsing image SBOM metadata properties: %w", err)
+			return nil, fmt.Errorf("parsing image SBOM metadata properties: %w", err)
 		}
 	}
 
@@ -76,38 +75,29 @@ func AddImageLabels(sbomPath, layoutDir string) error {
 		added++
 	}
 	if added == 0 {
-		return nil
+		return doc, nil
 	}
 
 	raw, err := json.Marshal(properties)
 	if err != nil {
-		return fmt.Errorf("re-encoding image SBOM properties: %w", err)
+		return nil, fmt.Errorf("re-encoding image SBOM properties: %w", err)
 	}
 	metadataFields["properties"] = raw
 	rawMetadata, err = json.Marshal(metadataFields)
 	if err != nil {
-		return fmt.Errorf("re-encoding image SBOM metadata: %w", err)
+		return nil, fmt.Errorf("re-encoding image SBOM metadata: %w", err)
 	}
 	fields["metadata"] = rawMetadata
 
 	compact, err := json.Marshal(fields)
 	if err != nil {
-		return fmt.Errorf("re-encoding image SBOM: %w", err)
+		return nil, fmt.Errorf("re-encoding image SBOM: %w", err)
 	}
 	var buf bytes.Buffer
 	if err := json.Indent(&buf, compact, "", "    "); err != nil {
-		return fmt.Errorf("re-indenting image SBOM: %w", err)
+		return nil, fmt.Errorf("re-indenting image SBOM: %w", err)
 	}
-
-	// Keep the permissions the scan wrote the file with.
-	perm := os.FileMode(0o644)
-	if info, err := os.Stat(sbomPath); err == nil {
-		perm = info.Mode().Perm()
-	}
-	if err := os.WriteFile(sbomPath, buf.Bytes(), perm); err != nil {
-		return fmt.Errorf("writing %s: %w", sbomPath, err)
-	}
-	return nil
+	return buf.Bytes(), nil
 }
 
 // imageLabels walks an OCI image layout and returns the config labels of
