@@ -16,6 +16,12 @@ Tasks included:
   the merge step calls `tssc sbom merge`, which replaces the demo's inline
   Python with tested Go.
 
+- `tssc-pr-create` — commit remediation changes (dependency manifest and
+  generated tests, when present) to a deterministic branch and open one
+  pull request per CVE, via `tssc pr create`. Idempotent: an existing open
+  remediation PR is updated in place. The step image is the tssc binary
+  image, which carries git for this task.
+
 ## Running the task
 
 All steps of a TaskRun share one pod, so they share the UID the cluster's

@@ -85,9 +85,17 @@ jobs:
             --build-arg COMMIT="$(git rev-parse --short HEAD)" \
             -t tssc-cli-tools:ci -f Containerfile .
 
+      # The binary alone is not enough: `tssc pr create` drives git in the
+      # checkout and pushes over HTTPS, so the smoke test must prove git and
+      # its HTTPS transport exist in the runtime image, not just that the
+      # binary starts. ls-remote against a public repo exercises the
+      # transport end to end. HOME is set because the image runs as a
+      # non-root UID without a writable home, and git insists on having one.
       - name: Smoke test
         run: |
           podman run --rm tssc-cli-tools:ci --version
+          podman run --rm -e HOME=/tmp --entrypoint git tssc-cli-tools:ci --version
+          podman run --rm -e HOME=/tmp --entrypoint git tssc-cli-tools:ci ls-remote https://github.com/project-lightpath/cli-tools HEAD
 
   # Publishing is a job of this workflow rather than a separate one so it can
   # depend on the quality gate directly. A standalone workflow would either

@@ -11,6 +11,8 @@ built as one Go binary in one container image.
 cmd/tssc/            single entrypoint
 internal/
   cli/               subcommand wiring, flag surface, env fallbacks
+  forge/             git-forge interface (find/create/update PR); GitHub and GitLab impls
+  gitx/              git plumbing: branch, stage, commit, push
   imageref/          image-reference syntax used by the sbom subcommand
   maven/             pom parsing for tssc bump maven
   sbom/              CycloneDX merging and image labels (tssc sbom ...)

@@ -1,10 +1,10 @@
 apiVersion: v2
 name: tssc-tasks
 description: >-
-  Tekton task wrappers for the tssc pipelines. Tool invocation stays in the
-  task (buildah, syft, each with its own image, configurable in values); the
-  logic that needs tests (SBOM merge, image labels) lives in the tssc binary
-  from github.com/project-lightpath/cli-tools.
+  Tekton task wrappers for the tssc pipelines. Wrappers that need a tool
+  (buildah, syft) run it from its own image, configurable in values; the
+  logic that needs tests (SBOM merge, image labels, PR creation) lives in
+  the tssc binary from github.com/project-lightpath/cli-tools.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
