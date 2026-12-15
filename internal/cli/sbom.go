@@ -110,7 +110,10 @@ func runSbomMerge(cmd *cobra.Command, o *sbomMergeOpts) error {
 		}
 	}
 
-	url := sbom.BlobURL(o.image, merged)
+	url, err := sbom.BlobURL(o.image, merged)
+	if err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintln(cmd.OutOrStdout(), url); err != nil {
 		return err
 	}

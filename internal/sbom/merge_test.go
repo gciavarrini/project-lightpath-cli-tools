@@ -216,12 +216,25 @@ func TestBlobURL(t *testing.T) {
 	sbom := []byte("the merged sbom bytes")
 	sum := sha256.Sum256(sbom)
 	want := "quay.io/org/app@sha256:" + hex.EncodeToString(sum[:])
-	if got := BlobURL("quay.io/org/app:1.0", sbom); got != want {
+	got, err := BlobURL("quay.io/org/app:1.0", sbom)
+	if err != nil {
+		t.Fatalf("BlobURL: %v", err)
+	}
+	if got != want {
 		t.Errorf("BlobURL = %q, want %q", got, want)
 	}
 	// A port in the reference survives; a tag does not.
-	if got := BlobURL("quay.io:5000/org/app:1.0", sbom); got != "quay.io:5000/org/app@sha256:"+hex.EncodeToString(sum[:]) {
+	got, err = BlobURL("quay.io:5000/org/app:1.0", sbom)
+	if err != nil {
+		t.Fatalf("BlobURL: %v", err)
+	}
+	if got != "quay.io:5000/org/app@sha256:"+hex.EncodeToString(sum[:]) {
 		t.Errorf("BlobURL with port = %q", got)
+	}
+	// A digest-pinned reference would get a second digest appended, so it
+	// is rejected instead of producing a malformed address.
+	if _, err := BlobURL("quay.io/org/app@sha256:"+hex.EncodeToString(sum[:]), sbom); err == nil {
+		t.Error("expected an error for a digest-pinned image reference")
 	}
 }
 

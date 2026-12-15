@@ -118,9 +118,15 @@ func Merge(image, source []byte) ([]byte, error) {
 
 // BlobURL returns where the merged SBOM would live as a registry blob: the
 // image reference with its tag replaced by the SBOM's own sha256 digest.
-func BlobURL(image string, sbom []byte) string {
+// A digest-pinned reference is rejected: appending a second digest gives a
+// reference no registry resolves, and replacing the image's digest would
+// point away from the image the SBOM describes.
+func BlobURL(image string, sbom []byte) (string, error) {
+	if strings.Contains(image, "@sha256:") {
+		return "", fmt.Errorf("--image %s is pinned by digest; the SBOM address is derived from the tag form of the reference", image)
+	}
 	sum := sha256.Sum256(sbom)
-	return imageref.StripTag(image) + "@sha256:" + hex.EncodeToString(sum[:])
+	return imageref.StripTag(image) + "@sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // decodeDocument parses a document and checks it carries CycloneDX 1.6,
