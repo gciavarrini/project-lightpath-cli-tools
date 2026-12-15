@@ -5,10 +5,18 @@
 # is the moving `latest` tag, for trying the chart out. Pin by digest
 # for anything real: each release's digest is printed in the publish
 # job's summary, and the digest wins over the tag when both are set.
+#
+# The digest below is pinned so the task cannot run an image that
+# predates its commands: it is the multi-arch manifest list of the first
+# build containing both `tssc pr create` and the SBOM commands alongside
+# git in the runtime image (main @ acfbc47,
+# https://github.com/project-lightpath/cli-tools/actions/runs/49749424068).
+# Verified on amd64 and arm64: `tssc pr create --help`, `tssc sbom --help`,
+# `git --version`, and `git ls-remote` over HTTPS all work.
 image:
   repository: quay.io/project-lightpath/tssc-cli-tools
   tag: "latest"
-  digest: ""
+  digest: sha256:0bede8d4afefc232b667b575eb4104f3d0c824f998975c9190ba4ba37f703a1e
 # The buildah step image. Digest-pinned; bumping the digest upgrades buildah
 # without touching anything else.
 buildahImage: "registry.access.redhat.com/ubi9/buildah@sha256:4b82b66a71857c5167abd344cd63bebe3b8026b04b1f35fde4789868dae0af8d"
