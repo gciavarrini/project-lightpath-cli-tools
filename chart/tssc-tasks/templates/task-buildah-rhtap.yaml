@@ -187,9 +187,12 @@ spec:
 
       # Set task results. -F -- because $IMAGE is data here, not a pattern:
       # the dots in a registry host match any character otherwise, and a
-      # reference with a regex metacharacter would make grep exit 2. The
-      # || true covers an image with no base rows at all (FROM scratch).
-      buildah images --format '{{$imagesFormat}}' | grep -v -F -- "$IMAGE" > $(results.BASE_IMAGES_DIGESTS.path) || true
+      # reference with a regex metacharacter would make grep exit 2. Both
+      # tags the build pushed are excluded -- buildah lists the image once
+      # per tag, and leaving the taskRun tag in would make the image its
+      # own base. The || true covers an image with no base rows at all
+      # (FROM scratch).
+      buildah images --format '{{$imagesFormat}}' | grep -v -F -e "$IMAGE" -e "${image_base}:$(context.taskRun.name)" > $(results.BASE_IMAGES_DIGESTS.path) || true
       cat /tmp/files/image-digest | tee $(results.IMAGE_DIGEST.path)
       echo -n "$IMAGE" | tee $(results.IMAGE_URL.path)
 
