@@ -150,6 +150,27 @@ jobs:
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
 
+      # The runtime stage runs microdnf to install git-core, which executes
+      # target-arch code: the arm64 build needs QEMU emulation. ubuntu-latest
+      # runners have no aarch64 binfmt handler registered by default -- the
+      # build stage needs none (it cross-compiles from the native builder),
+      # which is why multi-arch publishing worked before the runtime stage
+      # grew a RUN step.
+      #
+      # qemu-user-binfmt (the package qemu-user-static became on ubuntu
+      # 26.04) registers the handler kernel-wide via systemd-binfmt, where
+      # rootful podman picks it up -- verified end to end. Registering from
+      # inside a container instead (docker/setup-qemu-action /
+      # tonistiigi/binfmt) left podman unable to run target-arch binaries
+      # even though the handler looked registered, so it is not used here.
+      - name: Register QEMU for the arm64 build
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-binfmt
+
+      # Fail loudly and early when emulation is not actually working, rather
+      # than deep inside podman build with a cryptic "Exec format error".
+      - name: Verify arm64 emulation
+        run: podman run --rm --platform linux/arm64 docker.io/library/alpine:latest uname -m | grep -qx aarch64
+
       - name: Build multi-arch images
         env:
           TSSC_VERSION: ${{ steps.meta.outputs.version }}
