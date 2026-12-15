@@ -1,6 +1,9 @@
 package imageref
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStripTag(t *testing.T) {
 	cases := []struct {
@@ -22,6 +25,27 @@ func TestStripTag(t *testing.T) {
 	for _, c := range cases {
 		if got := StripTag(c.image); got != c.want {
 			t.Errorf("StripTag(%q) = %q, want %q", c.image, got, c.want)
+		}
+	}
+}
+
+func TestHasDigest(t *testing.T) {
+	cases := []struct {
+		image string
+		want  bool
+	}{
+		{"quay.io/org/app:1.0", false},
+		{"quay.io/org/app", false},
+		// The port is not a digest.
+		{"quay.io:5000/org/app:latest", false},
+		// A digest always sits on the last path element.
+		{"quay.io/org/app@sha256:" + strings.Repeat("a", 64), true},
+		{"quay.io/org/app:1.0@sha512:" + strings.Repeat("b", 128), true},
+		{"quay.io:5000/org/app@sha256:" + strings.Repeat("c", 64), true},
+	}
+	for _, c := range cases {
+		if got := HasDigest(c.image); got != c.want {
+			t.Errorf("HasDigest(%q) = %v, want %v", c.image, got, c.want)
 		}
 	}
 }

@@ -232,9 +232,13 @@ func TestBlobURL(t *testing.T) {
 		t.Errorf("BlobURL with port = %q", got)
 	}
 	// A digest-pinned reference would get a second digest appended, so it
-	// is rejected instead of producing a malformed address.
+	// is rejected instead of producing a malformed address. Any algorithm
+	// counts: a sha512 pin must fail the same way.
 	if _, err := BlobURL("quay.io/org/app@sha256:"+hex.EncodeToString(sum[:]), sbom); err == nil {
 		t.Error("expected an error for a digest-pinned image reference")
+	}
+	if _, err := BlobURL("quay.io/org/app@sha512:"+strings.Repeat("a", 128), sbom); err == nil {
+		t.Error("expected an error for a sha512-pinned image reference")
 	}
 }
 
