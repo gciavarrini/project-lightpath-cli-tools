@@ -6,7 +6,11 @@
 # CGO_ENABLED=0 below makes the build a pure cross-compile.
 FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi9/go-toolset:latest AS build
 
-ARG VERSION=dev
+# TSSC_VERSION, not VERSION: the go-toolset base image exports its own
+# ENV VERSION (the Go release), and an env with the same name wins over an
+# arg during RUN expansion -- the first published images all reported
+# "tssc version 1.27.3" because of it.
+ARG TSSC_VERSION=dev
 ARG COMMIT=
 ARG DATE=
 ARG TARGETARCH
@@ -19,7 +23,8 @@ RUN go mod download
 
 COPY . .
 
-# CGO_ENABLED=0 so the binary runs on ubi9-micro, which has no libc toolchain.
+# CGO_ENABLED=0 keeps the build a pure cross-compile for TARGETARCH and the
+# binary self-contained.
 #
 # -buildvcs=false because Go otherwise stamps VCS metadata by shelling out to
 # git, and the .git directory copied into the build context is owned by a
@@ -29,7 +34,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     go build -trimpath -buildvcs=false \
       -ldflags "-s -w \
-        -X github.com/project-lightpath/cli-tools/internal/version.Version=${VERSION} \
+        -X github.com/project-lightpath/cli-tools/internal/version.Version=${TSSC_VERSION} \
         -X github.com/project-lightpath/cli-tools/internal/version.Commit=${COMMIT} \
         -X github.com/project-lightpath/cli-tools/internal/version.Date=${DATE}" \
       -o /tmp/tssc ./cmd/tssc

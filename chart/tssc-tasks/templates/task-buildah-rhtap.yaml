@@ -1,0 +1,252 @@
+{{- /* buildah's --format string for the base-images listing. Held in a
+     variable because the build step's script runs through Helm, which
+     would otherwise treat the {{ .Name }}-style braces as its own
+     template syntax and render an empty format ('':@'') into the task. */ -}}
+{{- $imagesFormat := "{{ .Name }}:{{ .Tag }}@{{ .Digest }}" -}}
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: buildah-rhtap
+  labels:
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    build.appstudio.redhat.com/build_type: "docker"
+  annotations:
+    tekton.dev/pipelines.minVersion: "0.12.1"
+    tekton.dev/tags: "containers, rhtap"
+spec:
+  description: |-
+    Builds source code into a container image with buildah and pushes it to
+    the registry, then generates and merges CycloneDX 1.6 SBOMs for the
+    source and the image.
+
+    Tool invocation stays in the task: the build step runs buildah and the
+    SBOM step runs syft, each from its own image (both configurable in the
+    chart values, so either tool can be swapped or upgraded without a
+    rebuild). The logic that needs tests -- the SBOM merge with purl
+    deduplication, and restoring the image labels newer syft releases no
+    longer write -- lives in the tssc binary from
+    github.com/project-lightpath/cli-tools, called by the last step.
+
+    Params and results match the buildah-rhtap task from
+    tssc-validated-pattern, so pipelines port over unchanged. The cosign
+    upload-sbom step of the original is not part of this task; registry-side
+    SBOM attachment belongs to the signing stories.
+  params:
+  - description: Reference of the image buildah will produce.
+    name: IMAGE
+    type: string
+  - default: ./Containerfile
+    description: Path to the Containerfile to build.
+    name: DOCKERFILE
+    type: string
+  - default: .
+    description: Path to the directory to use as context.
+    name: CONTEXT
+    type: string
+  - default: "true"
+    description: Verify the TLS on the registry endpoint (for push/pull to a non-TLS registry)
+    name: TLSVERIFY
+    type: string
+  - name: BUILD_ARGS
+    description: Array of --build-arg values ("arg=value" strings)
+    type: array
+    default: []
+  - name: BUILD_ARGS_FILE
+    description: Path to a file with build arguments, see https://www.mankier.com/1/buildah-build#--build-arg-file
+    type: string
+    default: ""
+  - name: STORAGE_DRIVER
+    description: Storage driver to configure for buildah
+    type: string
+    default: vfs
+  - name: SBOMS_DIR
+    description: Directory where the sbom will be saved
+    type: string
+    default: sboms
+  - name: LABELS
+    description: >-
+      Newline-separated "key=value" labels stamped onto the image with
+      --label. Blank lines are ignored.
+
+      A STRING rather than an array on purpose: the build step already
+      consumes BUILD_ARGS through "$@", and a second array parameter would
+      merge into the same positional list with no way to tell the two apart.
+
+      Set the two standard OCI source annotations here:
+
+        org.opencontainers.image.source=<git url>
+        org.opencontainers.image.revision=<commit sha>
+
+      They reach the SBOM as syft:image:labels:<key> properties under
+      metadata.properties (restored by the merge step for newer syft
+      releases), which is where RHTPA Exploit Intelligence looks for the
+      source repository and commit it needs to do call-chain analysis.
+      Without them the SBOM describes an image whose source EI cannot
+      locate, and the analysis cannot run. They also make the published
+      image self-describing, which is worth having regardless.
+    type: string
+    default: ""
+  results:
+  - description: Digest of the image just built
+    name: IMAGE_DIGEST
+  - description: Image repository and tag where the built image was pushed
+    name: IMAGE_URL
+  - description: Digests of the base images used for build
+    name: BASE_IMAGES_DIGESTS
+  - description: >-
+      Address the merged SBOM will have in the registry once it is attached
+      as an OCI artifact. Nothing in this task pushes it; registry-side
+      attachment belongs to the signing stories. The demo's task declares
+      the same result, so pipelines port over unchanged.
+    name: SBOM_BLOB_URL
+  stepTemplate:
+    env:
+    - name: STORAGE_DRIVER
+      value: $(params.STORAGE_DRIVER)
+    - name: CONTEXT
+      value: $(params.CONTEXT)
+    - name: DOCKERFILE
+      value: $(params.DOCKERFILE)
+    - name: IMAGE
+      value: $(params.IMAGE)
+    - name: TLSVERIFY
+      value: $(params.TLSVERIFY)
+    - name: BUILD_ARGS_FILE
+      value: $(params.BUILD_ARGS_FILE)
+    - name: SBOMS_DIR
+      value: $(workspaces.source.path)/$(params.SBOMS_DIR)
+    - name: LABELS
+      value: $(params.LABELS)
+  steps:
+  - name: build
+    image: {{ .Values.buildahImage }}
+    args:
+      - $(params.BUILD_ARGS[*])
+    script: |
+      ca_bundle=/tekton-custom-certs/ca-bundle.crt
+      if [ -f "$ca_bundle" ]; then
+        echo "INFO: Using mounted CA bundle: $ca_bundle"
+        cp -vf $ca_bundle /etc/pki/ca-trust/source/anchors
+        update-ca-trust
+      fi
+
+      # Check if the Containerfile exists
+      SOURCE_CODE_DIR=source
+      if [ -e "$SOURCE_CODE_DIR/$CONTEXT/$DOCKERFILE" ]; then
+        dockerfile_path="$SOURCE_CODE_DIR/$CONTEXT/$DOCKERFILE"
+      elif [ -e "$SOURCE_CODE_DIR/$DOCKERFILE" ]; then
+        dockerfile_path="$SOURCE_CODE_DIR/$DOCKERFILE"
+      else
+        echo "Cannot find Containerfile $DOCKERFILE"
+        exit 1
+      fi
+
+      BUILDAH_ARGS=()
+      if [ -n "${BUILD_ARGS_FILE}" ]; then
+        BUILDAH_ARGS+=("--build-arg-file=${SOURCE_CODE_DIR}/${BUILD_ARGS_FILE}")
+      fi
+
+      # Newline-separated key=value pairs -> --label. Read with `read -r` so a
+      # value containing spaces survives; skip blanks so an empty LABELS (the
+      # default) adds nothing. The here-string is quoted, so nothing in the
+      # label text (a $(...), backticks, a trailing backslash) is expanded
+      while IFS= read -r label; do
+        [ -n "$label" ] || continue
+        BUILDAH_ARGS+=("--label=$label")
+      done <<< "$LABELS"
+
+      for build_arg in "$@"; do
+        BUILDAH_ARGS+=("--build-arg=$build_arg")
+      done
+
+      # Build the image
+      buildah build \
+        "${BUILDAH_ARGS[@]}" \
+        --tls-verify=$TLSVERIFY \
+        --ulimit nofile=4096:4096 \
+        -f "$dockerfile_path" -t $IMAGE $SOURCE_CODE_DIR/$CONTEXT
+
+      # Push the image
+      buildah push \
+        --tls-verify=$TLSVERIFY \
+        --retry=5 \
+        --digestfile /tmp/files/image-digest $IMAGE \
+        docker://$IMAGE
+
+      # Push the image to a unique tag to avoid race conditions. The tag is
+      # stripped with the same rule tssc's imageref.StripTag uses -- only a
+      # trailing ":tag" after the last path element -- because ${IMAGE%:*}
+      # would eat a registry port when IMAGE carries no tag
+      # (localhost:5000/ns/app -> localhost).
+      image_base="$(printf '%s' "$IMAGE" | sed -E 's/:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$//')"
+      buildah push \
+        --tls-verify="$TLSVERIFY" \
+        --retry=5 \
+        --digestfile /tmp/files/image-digest "$IMAGE" \
+        "docker://${image_base}:$(context.taskRun.name)"
+
+      # Set task results. -F -- because $IMAGE is data here, not a pattern:
+      # the dots in a registry host match any character otherwise, and a
+      # reference with a regex metacharacter would make grep exit 2. Both
+      # tags the build pushed are excluded -- buildah lists the image once
+      # per tag, and leaving the taskRun tag in would make the image its
+      # own base. The || true covers an image with no base rows at all
+      # (FROM scratch).
+      buildah images --format '{{$imagesFormat}}' | grep -v -F -e "$IMAGE" -e "${image_base}:$(context.taskRun.name)" > $(results.BASE_IMAGES_DIGESTS.path) || true
+      cat /tmp/files/image-digest | tee $(results.IMAGE_DIGEST.path)
+      echo -n "$IMAGE" | tee $(results.IMAGE_URL.path)
+
+      # Save the image so it can be used in the generate-sbom step
+      buildah push "$IMAGE" oci:/tmp/files/image
+    securityContext:
+      capabilities:
+        add:
+          # this is needed so that buildah can write to the mounted /var/lib/containers directory
+          - SETFCAP
+    volumeMounts:
+    - mountPath: /var/lib/containers
+      name: varlibcontainers
+    - mountPath: /tmp/files
+      name: tmpfiles
+    workingDir: $(workspaces.source.path)
+
+  - name: generate-sboms
+    image: {{ .Values.syftImage }}
+    # Respect Syft configuration if the user has it in the root of their repository
+    # (need to set the workdir, see https://github.com/anchore/syft/issues/2465)
+    workingDir: $(workspaces.source.path)/source
+    script: |
+      # CycloneDX 1.6, not 1.5: RHTPA Exploit Intelligence accepts CycloneDX 1.6
+      # or SPDX 2.3 only, and silently has nothing to work with otherwise. 1.6 is
+      # a superset here -- RHTPA ingests it the same way.
+      syft dir:$(workspaces.source.path)/source --output cyclonedx-json@1.6=/tmp/files/sbom-source.json
+      syft oci-dir:/tmp/files/image --output cyclonedx-json@1.6=/tmp/files/sbom-image.json
+    volumeMounts:
+    - mountPath: /var/lib/containers
+      name: varlibcontainers
+    - mountPath: /tmp/files
+      name: tmpfiles
+
+  - name: merge-sboms
+    image: {{ include "tssc-tasks.image" . }}
+    args:
+      - sbom
+      - merge
+      - --image-sbom=/tmp/files/sbom-image.json
+      - --source-sbom=/tmp/files/sbom-source.json
+      - --image=$(params.IMAGE)
+      - --output=/tmp/files/sbom-cyclonedx.json
+      - --sboms-dir=$(workspaces.source.path)/$(params.SBOMS_DIR)
+      - --oci-dir=/tmp/files/image
+    volumeMounts:
+    - mountPath: /tmp/files
+      name: tmpfiles
+
+  volumes:
+  - emptyDir: {}
+    name: varlibcontainers
+  - emptyDir: {}
+    name: tmpfiles
+  workspaces:
+  - name: source
+    description: Workspace containing the source code to build.

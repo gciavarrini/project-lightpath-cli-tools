@@ -65,6 +65,11 @@ jobs:
 
       - uses: golangci/golangci-lint-action@v8
 
+      # The chart ships with the release, so a broken template should fail
+      # the same quality gate as broken Go code.
+      - uses: azure/setup-helm@v4
+      - run: helm lint chart/tssc-tasks
+
   image:
     runs-on: ubuntu-latest
     needs: [preflight, build]
@@ -76,7 +81,7 @@ jobs:
       - name: Build image
         run: |
           podman build \
-            --build-arg VERSION="$(git describe --tags --always --dirty)" \
+            --build-arg TSSC_VERSION="$(git describe --tags --always --dirty)" \
             --build-arg COMMIT="$(git rev-parse --short HEAD)" \
             -t tssc-cli-tools:ci -f Containerfile .
 
@@ -166,23 +171,23 @@ jobs:
       - name: Verify arm64 emulation
         run: podman run --rm --platform linux/arm64 docker.io/library/alpine:latest uname -m | grep -qx aarch64
 
-      - name: Build multi-arch image
+      - name: Build multi-arch images
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
+          TSSC_VERSION: ${{ steps.meta.outputs.version }}
           SHA: ${{ steps.meta.outputs.sha }}
           BUILD_TAG: ${{ steps.meta.outputs.build_tag }}
         run: |
           set -euo pipefail
-          # The Go build cross-compiles from the native builder (see the
-          # --platform=$BUILDPLATFORM note in the Containerfile); only the
-          # runtime stage's microdnf runs under emulation.
-          podman build \
-            --platform linux/amd64,linux/arm64 \
-            --manifest "${IMAGE}:${BUILD_TAG}" \
-            --build-arg VERSION="${VERSION}" \
-            --build-arg COMMIT="${SHA}" \
-            --build-arg DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          # Both architectures cross-compile from the native builder; see the
+          # --platform=$BUILDPLATFORM note in the Containerfile.
+          common_args=(
+            --platform linux/amd64,linux/arm64
+            --build-arg TSSC_VERSION="${TSSC_VERSION}"
+            --build-arg COMMIT="${SHA}"
+            --build-arg DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             -f Containerfile .
+          )
+          podman build --manifest "${IMAGE}:${BUILD_TAG}" "${common_args[@]}"
 
       - name: Log in to Quay
         env:
@@ -207,17 +212,77 @@ jobs:
           {
             echo "### Published \`${IMAGE}\`"
             echo
-            echo "| field | value |"
+            echo "| digest | tags |"
             echo "|---|---|"
-            echo "| digest | \`$(cat /tmp/digest)\` |"
-            echo "| tags | ${TAGS// /, } |"
-            echo "| arches | linux/amd64, linux/arm64 |"
+            echo "| \`$(cat /tmp/digest)\` | ${TAGS// /, } |"
             echo
             echo "Pin by digest in a Tekton Task:"
             echo '```'
             echo "image: ${IMAGE}@$(cat /tmp/digest)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish Helm chart
+        # The chart is versioned in lockstep with the image: it is published
+        # on release tags only, and only when Chart.yaml already carries the
+        # version being released. Bump version and appVersion in Chart.yaml
+        # as part of the release.
+        if: needs.preflight.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          chart_version="${RELEASE_TAG#v}"
+          declared="$(sed -n 's/^version:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
+          declared_app="$(sed -n 's/^appVersion:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
+          if [[ "${declared}" != "${chart_version}" || "${declared_app}" != "${chart_version}" ]]; then
+            echo "Chart.yaml says version=${declared} appVersion=${declared_app}," >&2
+            echo "but the release tag is ${RELEASE_TAG}. Bump both to ${chart_version} before tagging." >&2
+            exit 1
+          fi
+
+          echo "$QUAY_TOKEN" | helm registry login quay.io -u "$QUAY_USERNAME" --password-stdin
+          # OCI tags cannot be overwritten, so a re-run of this release
+          # would fail at the push. If the version is already published,
+          # keep that artifact instead of failing the job.
+          if helm pull oci://quay.io/project-lightpath/tssc-tasks --version "${chart_version}" --destination "$(mktemp -d)" >/dev/null 2>&1; then
+            echo "Chart version ${chart_version} is already published, keeping the existing artifact."
+            chart_ref=""
+          else
+            # helm package announces the archive on stdout ("Created: ..." on
+            # helm 3, a longer sentence on helm 4); build the path from the
+            # chart name and version instead of parsing that line.
+            chart_name="$(sed -n 's/^name:[[:space:]]*//p' chart/tssc-tasks/Chart.yaml | tr -d '"')"
+            chart_dir="$(mktemp -d)"
+            helm package chart/tssc-tasks --destination "${chart_dir}" >/dev/null
+            chart_out="${chart_dir}/${chart_name}-${chart_version}.tgz"
+            test -f "${chart_out}"
+            # helm push prints the ref with its digest; capture it for the
+            # summary so consumers can pin the chart, not just the image.
+            push_output="$(helm push "${chart_out}" oci://quay.io/project-lightpath)"
+            echo "${push_output}"
+            chart_ref="$(echo "${push_output}" | grep -o 'sha256:[0-9a-f]*' | head -n1)"
+          fi
+          digest_cell="\`${chart_ref}\`"
+          if [[ -z "${chart_ref}" ]]; then
+            digest_cell="unchanged, this run kept the existing artifact"
+          fi
+          {
+            echo "### Published chart \`quay.io/project-lightpath/tssc-tasks\`"
+            echo
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| version | ${chart_version} |"
+            echo "| digest | ${digest_cell} |"
+            echo
+            echo "Consume pinned by version:"
+            echo '```'
+            echo "helm pull oci://quay.io/project-lightpath/tssc-tasks --version ${chart_version}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          helm registry logout quay.io
 
       - name: Log out
         if: always()
