@@ -11,10 +11,14 @@ Tasks included:
 
 - `buildah-rhtap` — build an image with buildah, push it, generate and merge
   CycloneDX 1.6 SBOMs (source and image). Params and results match the task
-  of the same name from tssc-validated-pattern, minus the cosign upload step.
-  The build and scan steps carry the same scripts the demo's task carries;
-  the merge step calls `tssc sbom merge`, which replaces the demo's inline
-  Python with tested Go.
+  of the same name from tssc-validated-pattern, plus `NETWORK`, minus the
+  cosign upload step. The build and scan steps carry the same scripts the
+  demo's task carries; the merge step calls `tssc sbom merge`, which
+  replaces the demo's inline Python with tested Go.
+
+  Set `NETWORK` to `none` for a hermetic build: the build's RUN steps get
+  no network, and a missing dependency fails the build instead of being
+  downloaded. Leave `NETWORK` empty for the regular online build.
 
 - `tssc-pr-create` — commit remediation changes (dependency manifest and
   generated tests, when present) to a deterministic branch and open one

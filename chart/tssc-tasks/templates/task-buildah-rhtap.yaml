@@ -28,9 +28,9 @@ spec:
     github.com/project-lightpath/cli-tools, called by the last step.
 
     Params and results match the buildah-rhtap task from
-    tssc-validated-pattern, so pipelines port over unchanged. The cosign
-    upload-sbom step of the original is not part of this task; registry-side
-    SBOM attachment belongs to the signing stories.
+    tssc-validated-pattern plus NETWORK, so pipelines port over unchanged.
+    The cosign upload-sbom step of the original is not part of this task;
+    registry-side SBOM attachment belongs to the signing stories.
   params:
   - description: Reference of the image buildah will produce.
     name: IMAGE
@@ -86,6 +86,16 @@ spec:
       image self-describing, which is worth having regardless.
     type: string
     default: ""
+  - name: NETWORK
+    description: >-
+      Network mode for the build's RUN steps, passed to buildah's
+      --network. Empty (the default) keeps the regular online build.
+      Set "none" for a hermetic build: RUN steps get no network, and a
+      dependency that is not on disk fails the build instead of being
+      downloaded. The pushes and the base image pulls are not
+      affected; they still use the network.
+    type: string
+    default: ""
   results:
   - description: Digest of the image just built
     name: IMAGE_DIGEST
@@ -117,6 +127,8 @@ spec:
       value: $(workspaces.source.path)/$(params.SBOMS_DIR)
     - name: LABELS
       value: $(params.LABELS)
+    - name: NETWORK
+      value: $(params.NETWORK)
   steps:
   - name: build
     image: {{ .Values.buildahImage }}
@@ -144,6 +156,13 @@ spec:
       BUILDAH_ARGS=()
       if [ -n "${BUILD_ARGS_FILE}" ]; then
         BUILDAH_ARGS+=("--build-arg-file=${SOURCE_CODE_DIR}/${BUILD_ARGS_FILE}")
+      fi
+
+      # No flag when NETWORK is empty: buildah would reject an empty
+      # --network=, and without the flag buildah uses its default
+      # network (the online build).
+      if [ -n "${NETWORK}" ]; then
+        BUILDAH_ARGS+=("--network=${NETWORK}")
       fi
 
       # Newline-separated key=value pairs -> --label. Read with `read -r` so a
