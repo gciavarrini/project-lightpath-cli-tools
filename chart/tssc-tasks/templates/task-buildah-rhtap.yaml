@@ -93,7 +93,9 @@ spec:
       Set "none" for a hermetic build: RUN steps get no network, and a
       dependency that is not on disk fails the build instead of being
       downloaded. The pushes and the base image pulls are not
-      affected; they still use the network.
+      affected; they still use the network. Setting NETWORK also runs
+      the RUN steps in an isolated container (buildah --isolation=oci),
+      because buildah's default mode does not apply --network.
     type: string
     default: ""
   results:
@@ -159,10 +161,11 @@ spec:
       fi
 
       # No flag when NETWORK is empty: buildah would reject an empty
-      # --network=, and without the flag buildah uses its default
-      # network (the online build).
+      # --network=, and empty keeps the online build. A set NETWORK
+      # needs oci isolation, because the default chroot mode ignores
+      # --network and RUN steps keep the host network.
       if [ -n "${NETWORK}" ]; then
-        BUILDAH_ARGS+=("--network=${NETWORK}")
+        BUILDAH_ARGS+=("--isolation=oci" "--network=${NETWORK}")
       fi
 
       # Newline-separated key=value pairs -> --label. Read with `read -r` so a

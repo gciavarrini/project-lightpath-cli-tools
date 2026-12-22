@@ -18,7 +18,9 @@ Tasks included:
 
   Set `NETWORK` to `none` for a hermetic build: the build's RUN steps get
   no network, and a missing dependency fails the build instead of being
-  downloaded. Leave `NETWORK` empty for the regular online build.
+  downloaded. This also runs the RUN steps in an isolated container,
+  which is what makes `--network` take effect. Leave `NETWORK` empty for
+  the regular online build.
 
 - `tssc-pr-create` — commit remediation changes (dependency manifest and
   generated tests, when present) to a deterministic branch and open one
