@@ -22,6 +22,13 @@ Tasks included:
   which is what makes `--network` take effect. Leave `NETWORK` empty for
   the regular online build.
 
+- `tssc-prefetch` — warm a Maven local repository from the Artifactory mirror
+  into `dependencies/m2` inside the source workspace, for a hermetic build to
+  consume offline. The cache is mounted read-only at `/root/.m2/repository`
+  (Maven's default, so a Containerfile needs no `-Dmaven.repo.local`).
+  Resolves only through the required `maven-settings` workspace: a dependency
+  missing from the mirror fails the prefetch, never the build.
+
 - `tssc-pr-create` — commit remediation changes (dependency manifest and
   generated tests, when present) to a deterministic branch and open one
   pull request per CVE, via `tssc pr create`. Idempotent: an existing open

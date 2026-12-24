@@ -20,6 +20,11 @@ image:
 # The buildah step image. Digest-pinned; bumping the digest upgrades buildah
 # without touching anything else.
 buildahImage: "registry.access.redhat.com/ubi9/buildah@sha256:4b82b66a71857c5167abd344cd63bebe3b8026b04b1f35fde4789868dae0af8d"
+# The Maven step image of tssc-prefetch: the same image the demo app's
+# Containerfile builds with, so the cache is warmed by the same Maven that
+# consumes it. access.redhat.com is anonymous, so a TaskRun needs no
+# registry credentials. Digest-pinned; bump the digest to upgrade.
+mavenImage: "registry.access.redhat.com/ubi9/openjdk-17@sha256:83909def8f154bd272ee9aac2b691d0d54e5a94eb837829045e0068d5ef32a5f"
 # The syft step image. The default is the Red Hat GA package from
 # registry.access.redhat.com, which is anonymous: no registry credentials are
 # needed to run the task. Digest-pinned; bumping the digest upgrades syft
